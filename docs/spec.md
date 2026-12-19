@@ -163,7 +163,8 @@ the preview is always current.
    every other Product Line value).
 3. **Preview table:** one row per in-stock item, sortable and searchable.
 4. **Summary bar:** counts and totals for the current settings.
-5. **Save:** writes the repriced CSV and shows where it went.
+5. **Save:** writes the repriced CSV with every in-stock row, whatever the filter or "changed only" toggle shows,
+   and shows where it went. The filter only narrows the preview (owner's decision, Dec 19).
 
 Preview columns:
 
@@ -227,7 +228,6 @@ filter and cancel-in-progress, stays around a minute a run. No GUI tests in CI.
   3. Press Move to Live.
   4. In live inventory, check that a product left out of the file kept its price and quantity, and that the imported
      rows show the new prices.
-- [ ] When the product line filter is not All, does Save write only the rows shown, or always every in-stock row?
 - [ ] Which computer will he run it on: Windows, Mac (Apple Silicon or Intel) or Linux? It matters now for checking
   drag and drop by hand, and later for packaging.
 
