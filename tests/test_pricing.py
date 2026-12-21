@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import ast
+import zipfile
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from openpyxl import load_workbook
 
 from tcg_pricing_tool import pricing
 from tcg_pricing_tool.pricing import LoadError, read_export
-from tests.exports import HEADER, make_row, write_csv
+from tests.exports import HEADER, make_row, write_csv, write_xlsx
 
 
 @pytest.mark.parametrize("bom", [False, True])
@@ -139,6 +141,52 @@ def test_blank_rows_skipped_and_short_rows_padded(tmp_path: Path) -> None:
     assert export.rows[0].row == 3
     assert export.rows[0].values["TCG Marketplace Price"] == ""
     assert export.rows[0].price("TCG Marketplace Price") is None
+
+
+def test_read_xlsx_numeric_cells(tmp_path: Path) -> None:
+    row = make_row(TCG_Market_Price="", TCG_Low_Price="0.9900")
+    path = write_xlsx(tmp_path / "a.xlsx", [row])
+
+    loaded = read_export(path).rows[0]
+
+    assert read_export(path).columns == HEADER
+    assert loaded.values["TCGplayer Id"] == "1001"
+    assert loaded.price("TCG Low Price") == Decimal("0.99")
+    assert str(loaded.price("TCG Low Price")) == "0.99"
+    assert loaded.total_quantity == 3
+    assert loaded.values["TCG Market Price"] == ""
+    assert loaded.price("TCG Market Price") is None
+
+
+def test_xlsx_id_has_no_decimal_point(tmp_path: Path) -> None:
+    path = write_xlsx(tmp_path / "a.xlsx", [make_row(TCGplayer_Id="7771574")])
+
+    assert read_export(path).rows[0].tcgplayer_id == "7771574"
+
+
+def test_read_xlsx_first_sheet_only(tmp_path: Path) -> None:
+    path = write_xlsx(tmp_path / "a.xlsx", [make_row()])
+    workbook = load_workbook(path)
+    other = workbook.create_sheet("Other")
+    other.append(["junk"])
+    workbook.save(path)
+
+    export = read_export(path)
+
+    assert len(export.rows) == 1
+
+
+def test_bad_xlsx_names_file(tmp_path: Path) -> None:
+    path = tmp_path / "broken.xlsx"
+    path.write_bytes(b"not a zip file")
+    empty_zip = tmp_path / "zip.xlsx"
+    with zipfile.ZipFile(empty_zip, "w") as archive:
+        archive.writestr("hello.txt", "hi")
+
+    for bad in (path, empty_zip):
+        with pytest.raises(LoadError) as error:
+            read_export(bad)
+        assert bad.name in str(error.value)
 
 
 def test_pricing_has_no_gui_imports() -> None:

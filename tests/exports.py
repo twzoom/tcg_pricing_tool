@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import csv
+from decimal import Decimal
 from typing import TYPE_CHECKING
+
+from openpyxl import Workbook
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -67,4 +70,43 @@ def write_csv(
         writer = csv.writer(handle, quoting=csv.QUOTE_ALL, lineterminator="\r\n")
         writer.writerow(header)
         writer.writerows([row.get(name, "") for name in header] for row in rows)
+    return path
+
+
+_NUMERIC = {
+    "TCGplayer Id": int,
+    "TCG Market Price": float,
+    "TCG Direct Low": float,
+    "TCG Low Price With Shipping": float,
+    "TCG Low Price": float,
+    "Total Quantity": int,
+    "Add to Quantity": int,
+    "TCG Marketplace Price": float,
+}
+
+
+def write_xlsx(
+    path: Path,
+    rows: Sequence[Mapping[str, str]],
+    *,
+    header: Sequence[str] = HEADER,
+) -> Path:
+    """Write rows with Ids, prices and quantities as numeric cells."""
+    workbook = Workbook()
+    sheet = workbook.create_sheet(title="Pricing", index=0)
+    workbook.remove(workbook.worksheets[1])
+    sheet.append(list(header))
+    for row in rows:
+        cells: list[object] = []
+        for name in header:
+            text = row.get(name, "")
+            kind = _NUMERIC.get(name)
+            if kind is None or not text:
+                cells.append(text or None)
+            elif kind is int:
+                cells.append(int(text))
+            else:
+                cells.append(float(Decimal(text)))
+        sheet.append(cells)
+    workbook.save(path)
     return path

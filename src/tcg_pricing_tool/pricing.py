@@ -6,9 +6,13 @@ This module has no GUI imports; the window calls into it.
 from __future__ import annotations
 
 import csv
+import zipfile
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
+
+from openpyxl import load_workbook
+from openpyxl.utils.exceptions import InvalidFileException
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -172,17 +176,50 @@ def _read_csv(path: Path) -> Export:
     return _build_export(path, records[0], records[1:])
 
 
+def _cell_text(value: object) -> str:
+    """Return a cell as the text it would have in the CSV."""
+    if value is None:
+        return ""
+    if isinstance(value, float):
+        return str(int(value)) if value.is_integer() else repr(value)
+    return str(value)
+
+
+def _read_xlsx(path: Path) -> Export:
+    workbook = load_workbook(path, read_only=True, data_only=True)
+    try:
+        records = [
+            [_cell_text(cell) for cell in row]
+            for row in workbook.worksheets[0].iter_rows(values_only=True)
+        ]
+    finally:
+        workbook.close()
+    if not records:
+        msg = f"{path.name}: the first sheet is empty"
+        raise LoadError(msg)
+    return _build_export(path, records[0], records[1:])
+
+
 def read_export(path: Path) -> Export:
     """Read one pricing export, checking its columns and numbers."""
     suffix = path.suffix.lower()
     try:
         if suffix == ".csv":
             return _read_csv(path)
+        if suffix == ".xlsx":
+            return _read_xlsx(path)
     except UnicodeDecodeError as error:
         msg = f"{path.name}: the file is not UTF-8 text"
         raise LoadError(msg) from error
-    except (OSError, csv.Error) as error:
+    except (
+        OSError,
+        csv.Error,
+        InvalidFileException,
+        zipfile.BadZipFile,
+        KeyError,
+        IndexError,
+    ) as error:
         msg = f"{path.name}: cannot read the file ({error})"
         raise LoadError(msg) from error
-    msg = f"{path.name}: unsupported file type '{path.suffix}', use a CSV file"
+    msg = f"{path.name}: unsupported file type '{path.suffix}', use a CSV or xlsx file"
     raise LoadError(msg)
