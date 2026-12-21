@@ -215,9 +215,10 @@ Layout:
 Run with `uv run tcg-pricer`, or install once with `uv tool install`. Packaging as a single .exe or .app is left for
 later.
 
-CI: his GitHub Actions free minutes are nearly used up until Jan 1, and he won’t pay beyond the free tier. So tests run
-locally (`uv run pytest`, a few seconds) until then. After Jan 1, one Ubuntu job on pull requests only, with a path
-filter and cancel-in-progress, stays around a minute a run. No GUI tests in CI.
+CI: the repository is public, so GitHub Actions is free. One Ubuntu job on pull requests only, with
+cancel-in-progress, stays around a minute a run (`.github/workflows/ci.yml`, from the py-flow template). A
+`merge.yml` merges `merge:auto` PRs once CI passes. Tests also run locally (`uv run pytest`, a few seconds). No GUI
+tests in CI.
 
 ## Open questions
 

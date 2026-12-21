@@ -1,0 +1,13 @@
+# Issue workflow (local only)
+.agents/worktrees/
+.agents/plans/
+.agents/mockups/
+.agents/apps/
+.claude/worktrees/
+.claude/plans/
+.claude/mockups/
+.claude/apps/
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
