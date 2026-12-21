@@ -6,7 +6,9 @@ authors = [
     { name = "Travis Wagner", email = "53417557+twzoom@users.noreply.github.com" }
 ]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "openpyxl>=3.1.5",
+]
 
 [project.scripts]
 tcg-pricer = "tcg_pricing_tool:main"
