@@ -361,3 +361,31 @@ def merge_exports(exports: Sequence[Export]) -> LoadResult:
 def load_exports(paths: Sequence[Path]) -> LoadResult:
     """Read and merge the given export files."""
     return merge_exports([read_export(path) for path in paths])
+
+
+def add_exports(
+    loaded: Sequence[Export],
+    paths: Sequence[Path],
+) -> tuple[list[Export], list[str]]:
+    """Add each file to the loaded exports, leaving out the ones that fail.
+
+    A file already loaded (same resolved path) is skipped silently. A file that
+    cannot be read, or whose columns differ from the first file's, is left out
+    with the loader's message; the other files still load.
+    """
+    kept = list(loaded)
+    seen = {export.path.resolve() for export in kept}
+    errors: list[str] = []
+    for path in paths:
+        resolved = path.resolve()
+        if resolved in seen:
+            continue
+        try:
+            export = read_export(path)
+            merge_exports([*kept, export])
+        except LoadError as error:
+            errors.append(str(error))
+            continue
+        kept.append(export)
+        seen.add(resolved)
+    return kept, errors
