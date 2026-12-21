@@ -431,3 +431,41 @@ def test_duplicates_within_one_file(tmp_path: Path) -> None:
 def test_load_no_files_is_an_error() -> None:
     with pytest.raises(LoadError):
         load_exports([])
+
+
+def test_add_exports_skips_loaded_path(tmp_path: Path) -> None:
+    path = write_csv(tmp_path / "a.csv", [make_row()])
+    loaded, errors = pricing.add_exports([], [path, path])
+
+    again, more = pricing.add_exports(loaded, [path])
+
+    assert len(loaded) == 1
+    assert errors == []
+    assert again == loaded
+    assert more == []
+
+
+def test_add_exports_keeps_earlier_on_error(tmp_path: Path) -> None:
+    first = write_csv(tmp_path / "a.csv", [make_row()])
+    bad = tmp_path / "notes.txt"
+    bad.write_text("hello", encoding="utf-8")
+    second = write_csv(tmp_path / "b.csv", [make_row(TCGplayer_Id="2002")])
+    loaded, _ = pricing.add_exports([], [first])
+
+    after, errors = pricing.add_exports(loaded, [bad, second])
+
+    assert [export.path for export in after] == [first, second]
+    assert len(errors) == 1
+    assert "notes.txt" in errors[0]
+
+
+def test_add_exports_rejects_column_mismatch(tmp_path: Path) -> None:
+    first = write_csv(tmp_path / "a.csv", [make_row()])
+    other = write_csv(tmp_path / "b.csv", [make_row()], header=(*HEADER, "Extra"))
+    loaded, _ = pricing.add_exports([], [first])
+
+    after, errors = pricing.add_exports(loaded, [other])
+
+    assert after == loaded
+    assert len(errors) == 1
+    assert "b.csv has different columns" in errors[0]

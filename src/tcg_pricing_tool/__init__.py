@@ -1,8 +1,8 @@
 """The tcg_pricing_tool package."""
 
-import sys
-
 
 def main() -> None:
-    """Run the app (the window comes later)."""
-    sys.stdout.write("tcg-pricer: the window is not built yet.\n")
+    """Open the window."""
+    from tcg_pricing_tool import gui  # noqa: PLC0415
+
+    gui.run()

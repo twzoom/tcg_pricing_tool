@@ -198,15 +198,17 @@ tkinterdnd2 for file drop, and platformdirs for the settings folder.
 | Dear PyGui | Small, one wheel | Fast, but its table and file dialogs take more custom work |
 | Flet | Large; Flutter runtime | Polished look, but furthest from “very lightweight” |
 
-Tkinter is included in uv-managed Python builds (checked: CPython 3.12 from uv imports it with Tk 9.0), so `uv run`
-works with no system packages. Tk has no file drop of its own; tkinterdnd2 0.7.0 bundles tkdnd 2.10.3 builds for Tk 9
-on Windows, Linux and Apple Silicon Macs (checked: it loads under uv's CPython 3.12 on Linux). Its wheel has no Tk 9
-build for Intel Macs. A theme such as sv-ttk can be added later if the default look bothers him.
+Tkinter is included in uv-managed Python builds, so `uv run` works with no system packages (checked: CPython 3.12 from
+uv has Tk 9.0 on Linux and Tk 8.6.15 on Windows). Tk has no file drop of its own; tkinterdnd2 0.7.0 bundles tkdnd 2.10.3
+for Tk 8 and Tk 9 on Windows, Linux and Apple Silicon Macs (checked: it loads under uv's CPython 3.12 on Linux, and on
+Windows on Dec 20). Its wheel has no Tk 9 build for Intel Macs. A theme such as sv-ttk can be added later if the
+default look bothers him.
 
 Layout:
 
 - `src/tcg_pricing_tool/pricing.py`: load, merge, rules, write. No GUI imports.
-- `src/tcg_pricing_tool/gui.py`: the window, calling into `pricing.py`.
+- `src/tcg_pricing_tool/preview.py`: the preview table's columns, search, sort and summary text. No GUI imports.
+- `src/tcg_pricing_tool/gui.py`: the window, calling into `pricing.py` and `preview.py`.
 - `settings.json` in `platformdirs.user_config_dir("tcg_pricing_tool")`: price basis, minimum price, shipping rates,
   saved item sizes by TCGplayer Id.
 - `tests/`: pytest on made-up rows in the export's layout and hand-made edge cases, never a copy of a real export
