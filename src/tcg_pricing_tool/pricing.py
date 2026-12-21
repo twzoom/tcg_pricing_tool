@@ -575,22 +575,34 @@ def format_price(price: Decimal) -> str:
 def write_repriced(
     path: Path, columns: Sequence[str], priced: Iterable[Priced]
 ) -> None:
-    """Write the repriced rows in the export's layout; never overwrites `path`."""
+    """Write the repriced rows in the export's layout; never overwrites `path`.
+
+    A write that fails partway removes the partial file it created.
+    """
     with path.open("x", encoding="utf-8", newline="") as handle:
-        writer = csv.writer(handle, quoting=csv.QUOTE_ALL, lineterminator="\r\n")
-        writer.writerow(columns)
-        for item in priced:
-            values = {
-                **item.row.values,
-                MARKETPLACE: format_price(item.price),
-                ADD_QUANTITY: "0",
-            }
-            writer.writerow([values[column] for column in columns])
+        try:
+            writer = csv.writer(
+                handle,
+                quoting=csv.QUOTE_ALL,
+                lineterminator="\r\n",
+            )
+            writer.writerow(columns)
+            for item in priced:
+                values = {
+                    **item.row.values,
+                    MARKETPLACE: format_price(item.price),
+                    ADD_QUANTITY: "0",
+                }
+                writer.writerow([values[column] for column in columns])
+        except BaseException:
+            handle.close()
+            path.unlink(missing_ok=True)
+            raise
 
 
 def repriced_path(first_input: Path, today: date, counter: int = 1) -> Path:
     """Return `<name>_repriced_<date>.csv` beside the input, `_<n>` from 2 on."""
-    suffix = f"_{counter}" if counter >= 2 else ""  # noqa: PLR2004
+    suffix = f"_{counter}" if counter > 1 else ""
     name = f"{first_input.stem}_repriced_{today.isoformat()}{suffix}.csv"
     return first_input.with_name(name)
 

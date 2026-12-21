@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 from tcg_pricing_tool.pricing import (
+    ADD_QUANTITY,
+    MARKETPLACE,
     PricingSettings,
     SaveError,
     format_price,
@@ -58,6 +60,11 @@ def test_write_round_trip(tmp_path: Path) -> None:
     assert first.values["Total Quantity"] == "3"
     assert first.values["Extra Note"] == "hi"
     assert second.values["Product Name"] == 'B, "q"'
+    for written, original in zip(output.rows, read_export(source).rows, strict=True):
+        kept = {MARKETPLACE, ADD_QUANTITY}
+        assert {k: v for k, v in written.values.items() if k not in kept} == {
+            k: v for k, v in original.values.items() if k not in kept
+        }
 
 
 def test_write_format_bytes(tmp_path: Path) -> None:
@@ -123,7 +130,26 @@ def test_xlsx_to_csv_round_trip(tmp_path: Path) -> None:
 
     assert path.suffix == ".csv"
     assert path.read_bytes().split(b"\r\n")[1].startswith(b'"1001",')
-    assert read_export(path).rows[0].tcgplayer_id == "1001"
+    written = read_export(path).rows[0]
+    assert written.tcgplayer_id == "1001"
+    assert written.values["TCG Low Price"] == "0.99"
+    assert written.values["TCG Marketplace Price"] == "0.9900"
+
+
+def test_failed_write_leaves_no_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = write_csv(tmp_path / "shop.csv", [make_row()])
+    monkeypatch.setattr(
+        "tcg_pricing_tool.pricing.format_price",
+        lambda _price: (_ for _ in ()).throw(OSError("disk full")),
+    )
+
+    with pytest.raises(SaveError, match="disk full"):
+        save(source)
+
+    assert [p.name for p in tmp_path.iterdir()] == ["shop.csv"]
 
 
 def test_save_error_names_file(tmp_path: Path) -> None:
