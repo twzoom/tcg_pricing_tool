@@ -11,3 +11,29 @@
 __pycache__/
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+.env
+.envrc
+*.log
+*.egg-info/
+build/
+dist/
+.coverage
+.coverage.*
+htmlcov/
+.claude/settings.local.json
+
+# PyCharm: per-user state
+.idea/workspace.xml
+.idea/shelf/
+.idea/**/tasks.xml
+.idea/**/usage.statistics.xml
+.idea/**/dataSources/
+.idea/**/dataSources.ids
+.idea/**/dataSources.local.xml
+
+# OS generated files
+.DS_Store
+Thumbs.db
+ehthumbs.db
+*.swp
