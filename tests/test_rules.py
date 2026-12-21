@@ -4,20 +4,26 @@ from __future__ import annotations
 
 from dataclasses import replace
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 import pytest
 
 from tcg_pricing_tool.pricing import (
     Basis,
     Flag,
+    LoadResult,
     Priced,
     PricingSettings,
     Reason,
     Size,
     price_row,
     price_rows,
+    summarize,
 )
-from tests.exports import make_loaded_row
+from tests.exports import HEADER, make_loaded_row
+
+if TYPE_CHECKING:
+    from tcg_pricing_tool.pricing import Row
 
 D = Decimal
 DEFAULTS = PricingSettings()
@@ -247,3 +253,55 @@ def test_price_rows_sizes_by_id() -> None:
 
     assert (first.size, first.price) == (Size.SMALL, D(40))
     assert (second.size, second.price) == (Size.MEDIUM, D("30.01"))
+
+
+def make_load(rows: list[Row], dropped: int = 0) -> LoadResult:
+    """Return a `LoadResult` of the given rows, with `dropped` sold-out rows."""
+    return LoadResult(HEADER, tuple(rows), (), dropped, 0, ())
+
+
+def summary_rows() -> list[Row]:
+    """Six rows (current price 1.10, quantity 3, except row 6 with no price)."""
+    return [
+        make_loaded_row(TCGplayer_Id="1", TCG_Low_Price="0.9900"),
+        make_loaded_row(TCGplayer_Id="2", TCG_Low_Price="2.5000"),
+        make_loaded_row(TCGplayer_Id="3", TCG_Low_Price="0.1000"),
+        make_loaded_row(TCGplayer_Id="4", TCG_Low_Price="1.1000"),
+        make_loaded_row(TCGplayer_Id="5", TCG_Low_Price="", TCG_Market_Price=""),
+        make_loaded_row(
+            TCGplayer_Id="6",
+            TCG_Low_Price="2.0000",
+            TCG_Marketplace_Price="",
+        ),
+    ]
+
+
+def test_summary_counts() -> None:
+    rows = summary_rows()
+
+    summary = summarize(
+        make_load(rows, dropped=2), price_rows(rows, DEFAULTS), DEFAULTS
+    )
+
+    assert summary.in_stock == 6
+    assert summary.dropped == 2
+    assert (summary.up, summary.down, summary.changed) == (2, 2, 4)
+    assert summary.at_minimum == 1
+    assert summary.flagged == 2
+
+
+def test_listed_value_uses_quantity() -> None:
+    rows = summary_rows()
+
+    summary = summarize(make_load(rows), price_rows(rows, DEFAULTS), DEFAULTS)
+
+    assert summary.value_before == D("16.50")
+    assert summary.value_after == D("23.82")
+
+
+def test_unchanged_compares_numerically() -> None:
+    row = make_loaded_row(TCG_Low_Price="0.9900", TCG_Marketplace_Price="0.99")
+
+    summary = summarize(make_load([row]), price_rows([row], DEFAULTS), DEFAULTS)
+
+    assert summary.changed == 0

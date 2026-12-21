@@ -516,3 +516,47 @@ def price_rows(
         price_row(row, settings, sizes.get(row.tcgplayer_id, Size.SMALL))
         for row in rows
     )
+
+
+@dataclass(frozen=True)
+class Summary:
+    """Counts and listed values (price times Total Quantity) for the preview."""
+
+    in_stock: int
+    dropped: int
+    changed: int
+    up: int
+    down: int
+    at_minimum: int
+    flagged: int
+    value_before: Decimal
+    value_after: Decimal
+
+
+def summarize(
+    load: LoadResult,
+    priced: Sequence[Priced],
+    settings: PricingSettings,
+) -> Summary:
+    """Summarize repricing; a blank current price counts as 0 in the listed value."""
+    minimum = max(_round_cents(settings.minimum), ONE_CENT)
+    up = down = 0
+    before = after = Decimal(0)
+    for item in priced:
+        current = item.row.price(MARKETPLACE)
+        quantity = item.row.total_quantity
+        up += current is None or item.price > current
+        down += current is not None and item.price < current
+        before += (current or Decimal(0)) * quantity
+        after += item.price * quantity
+    return Summary(
+        in_stock=len(load.rows),
+        dropped=load.dropped,
+        changed=up + down,
+        up=up,
+        down=down,
+        at_minimum=sum(item.price == minimum for item in priced),
+        flagged=sum(bool(item.flags) for item in priced),
+        value_before=before,
+        value_after=after,
+    )
