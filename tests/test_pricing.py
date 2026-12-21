@@ -11,7 +11,7 @@ import pytest
 from openpyxl import load_workbook
 
 from tcg_pricing_tool import pricing
-from tcg_pricing_tool.pricing import LoadError, read_export
+from tcg_pricing_tool.pricing import LoadError, load_exports, read_export
 from tests.exports import HEADER, make_row, write_csv, write_xlsx
 
 
@@ -204,3 +204,133 @@ def test_pricing_has_no_gui_imports() -> None:
 
     assert not imported & {"tkinter", "tkinterdnd2"}
     assert "gui" not in imported
+
+
+def _two(
+    tmp_path: Path,
+    first: list[dict[str, str]],
+    second: list[dict[str, str]],
+) -> list[Path]:
+    return [
+        write_csv(tmp_path / "a.csv", first),
+        write_csv(tmp_path / "b.csv", second),
+    ]
+
+
+def test_merge_identical_duplicate(tmp_path: Path) -> None:
+    paths = _two(tmp_path, [make_row()], [make_row(TCG_Low_Price="0.99")])
+
+    result = load_exports(paths)
+
+    assert len(result.rows) == 1
+    assert result.duplicates == 1
+    assert result.conflicts == ()
+    assert not result.rows[0].conflict
+
+
+def test_merge_csv_and_xlsx_same_rows(tmp_path: Path) -> None:
+    rows = [make_row(), make_row(TCGplayer_Id="1002", TCG_Low_Price="1.2500")]
+    paths = [
+        write_csv(tmp_path / "a.csv", rows),
+        write_xlsx(tmp_path / "b.xlsx", rows),
+    ]
+
+    result = load_exports(paths)
+
+    assert len(result.rows) == 2
+    assert result.duplicates == 2
+    assert result.conflicts == ()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"TCG_Marketplace_Price": "2.0000"}, {"Total_Quantity": "5"}],
+)
+def test_merge_conflicting_duplicate(
+    tmp_path: Path,
+    change: dict[str, str],
+) -> None:
+    paths = _two(tmp_path, [make_row()], [make_row(**change)])
+
+    result = load_exports(paths)
+
+    assert len(result.rows) == 1
+    assert result.rows[0].source == paths[0]
+    assert result.rows[0].conflict
+    assert len(result.conflicts) == 1
+    assert result.conflicts[0].tcgplayer_id == "1001"
+    assert result.duplicates == 0
+    line = result.report()[-1]
+    assert "1001" in line
+    assert "a.csv" in line
+    assert "b.csv" in line
+
+
+def test_sold_out_rows_dropped(tmp_path: Path) -> None:
+    first = [make_row(), make_row(TCGplayer_Id="1002", Total_Quantity="0")]
+    second = [make_row(TCGplayer_Id="1003", Total_Quantity="0")]
+    paths = _two(tmp_path, first, second)
+
+    result = load_exports(paths)
+
+    assert [row.tcgplayer_id for row in result.rows] == ["1001"]
+    assert result.dropped == 2
+    assert [(f.rows, f.in_stock, f.sold_out) for f in result.files] == [
+        (2, 1, 1),
+        (1, 0, 1),
+    ]
+    assert "2" in result.report()[0]
+
+
+def test_sold_out_first_row_wins_over_later_stock(tmp_path: Path) -> None:
+    paths = _two(
+        tmp_path,
+        [make_row(Total_Quantity="0")],
+        [make_row(Total_Quantity="4")],
+    )
+
+    result = load_exports(paths)
+
+    assert result.rows == ()
+    assert result.dropped == 1
+    assert len(result.conflicts) == 1
+
+
+def test_merge_column_mismatch(tmp_path: Path) -> None:
+    a = write_csv(tmp_path / "a.csv", [make_row()])
+    b = write_csv(tmp_path / "b.csv", [make_row()], header=(*HEADER, "Extra"))
+
+    with pytest.raises(LoadError) as error:
+        load_exports([a, b])
+
+    assert "a.csv" in str(error.value)
+    assert "b.csv" in str(error.value)
+    assert "'Extra'" in str(error.value)
+
+
+def test_merge_reordered_columns(tmp_path: Path) -> None:
+    a = write_csv(tmp_path / "a.csv", [make_row()])
+    b = write_csv(
+        tmp_path / "b.csv",
+        [make_row(TCGplayer_Id="1002")],
+        header=tuple(reversed(HEADER)),
+    )
+
+    result = load_exports([a, b])
+
+    assert result.columns == HEADER
+    assert len(result.rows) == 2
+
+
+def test_duplicates_within_one_file(tmp_path: Path) -> None:
+    path = write_csv(tmp_path / "a.csv", [make_row(), make_row()])
+
+    result = load_exports([path])
+
+    assert len(result.rows) == 1
+    assert result.duplicates == 1
+
+
+def test_load_no_files_is_an_error() -> None:
+    with pytest.raises(LoadError):
+        load_exports([])

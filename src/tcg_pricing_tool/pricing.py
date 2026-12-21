@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import csv
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
@@ -223,3 +223,126 @@ def read_export(path: Path) -> Export:
         raise LoadError(msg) from error
     msg = f"{path.name}: unsupported file type '{path.suffix}', use a CSV or xlsx file"
     raise LoadError(msg)
+
+
+@dataclass(frozen=True)
+class FileSummary:
+    """Row counts of one file alone, before the merge."""
+
+    path: Path
+    rows: int
+    in_stock: int
+    sold_out: int
+
+
+@dataclass(frozen=True)
+class Conflict:
+    """A duplicate Id whose price or quantity differs from the kept row."""
+
+    tcgplayer_id: str
+    kept: Path
+    kept_row: int
+    other: Path
+    other_row: int
+
+
+@dataclass(frozen=True)
+class LoadResult:
+    """The merged in-stock rows of one or more exports, and what was dropped."""
+
+    columns: tuple[str, ...]
+    rows: tuple[Row, ...]
+    files: tuple[FileSummary, ...]
+    dropped: int
+    duplicates: int
+    conflicts: tuple[Conflict, ...]
+
+    def report(self) -> list[str]:
+        """Return the lines to show the owner about the load."""
+        lines = [f"Dropped {self.dropped} sold-out rows (Total Quantity 0)."]
+        if self.duplicates:
+            lines.append(f"Removed {self.duplicates} identical duplicate rows.")
+        lines.extend(
+            f"TCGplayer Id {c.tcgplayer_id}: {c.other.name} row {c.other_row} "
+            f"differs from {c.kept.name} row {c.kept_row}; kept {c.kept.name}"
+            for c in self.conflicts
+        )
+        return lines
+
+
+def _same_data(first: Row, other: Row) -> bool:
+    return (
+        first.prices == other.prices
+        and first.total_quantity == other.total_quantity
+        and first.values[ADD_QUANTITY].strip() == other.values[ADD_QUANTITY].strip()
+    )
+
+
+def _check_columns(first: Export, other: Export) -> None:
+    if set(other.columns) == set(first.columns):
+        return
+    missing = sorted(set(first.columns) - set(other.columns))
+    extra = sorted(set(other.columns) - set(first.columns))
+    details = []
+    if missing:
+        details.append("missing " + ", ".join(f"'{name}'" for name in missing))
+    if extra:
+        details.append("extra " + ", ".join(f"'{name}'" for name in extra))
+    msg = (
+        f"{other.path.name} has different columns than {first.path.name}: "
+        + "; ".join(details)
+    )
+    raise LoadError(msg)
+
+
+def merge_exports(exports: Sequence[Export]) -> LoadResult:
+    """Merge exports by TCGplayer Id, first file first, then drop sold-out rows."""
+    if not exports:
+        msg = "No files to load"
+        raise LoadError(msg)
+    first = exports[0]
+    kept: dict[str, Row] = {}
+    conflicts: list[Conflict] = []
+    duplicates = 0
+    for export in exports:
+        _check_columns(first, export)
+        for row in export.rows:
+            current = kept.get(row.tcgplayer_id)
+            if current is None:
+                kept[row.tcgplayer_id] = row
+            elif _same_data(current, row):
+                duplicates += 1
+            else:
+                kept[row.tcgplayer_id] = replace(current, conflict=True)
+                conflicts.append(
+                    Conflict(
+                        row.tcgplayer_id,
+                        current.source,
+                        current.row,
+                        row.source,
+                        row.row,
+                    ),
+                )
+    in_stock = tuple(row for row in kept.values() if row.total_quantity > 0)
+    summaries = tuple(
+        FileSummary(
+            export.path,
+            len(export.rows),
+            sum(row.total_quantity > 0 for row in export.rows),
+            sum(row.total_quantity == 0 for row in export.rows),
+        )
+        for export in exports
+    )
+    return LoadResult(
+        first.columns,
+        in_stock,
+        summaries,
+        len(kept) - len(in_stock),
+        duplicates,
+        tuple(conflicts),
+    )
+
+
+def load_exports(paths: Sequence[Path]) -> LoadResult:
+    """Read and merge the given export files."""
+    return merge_exports([read_export(path) for path in paths])
