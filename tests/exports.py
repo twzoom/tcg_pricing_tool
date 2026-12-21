@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import csv
 from decimal import Decimal
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from openpyxl import Workbook
 
+from tcg_pricing_tool.pricing import PRICE_COLUMNS, Row
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
-    from pathlib import Path
 
 HEADER = (
     "TCGplayer Id",
@@ -110,3 +112,19 @@ def write_xlsx(
         sheet.append(cells)
     workbook.save(path)
     return path
+
+
+def make_loaded_row(**overrides: str) -> Row:
+    """Return a loaded `Row` without a file; keyword names use `_` for spaces."""
+    values = make_row(**overrides)
+    prices = {
+        column: Decimal(values[column]) if values[column].strip() else None
+        for column in PRICE_COLUMNS
+    }
+    return Row(
+        values,
+        prices,
+        int(values["Total Quantity"]),
+        Path("test.csv"),
+        2,
+    )

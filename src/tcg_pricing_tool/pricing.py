@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import csv
 import zipfile
-from dataclasses import dataclass, replace
-from decimal import Decimal, InvalidOperation
+from dataclasses import dataclass, field, replace
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from enum import StrEnum
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 from xml.etree.ElementTree import ParseError
 
@@ -16,7 +18,8 @@ from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
+    from datetime import date
     from pathlib import Path
 
 ID = "TCGplayer Id"
@@ -47,6 +50,10 @@ PRICE_COLUMNS = (MARKET, DIRECT_LOW, LOW_WITH_SHIPPING, LOW, MARKETPLACE)
 
 class LoadError(Exception):
     """A file could not be loaded; the message is shown to the owner as-is."""
+
+
+class SaveError(Exception):
+    """The repriced file could not be saved; the message names the file."""
 
 
 @dataclass(frozen=True)
@@ -135,7 +142,7 @@ def _build_row(
     number: int,
 ) -> Row:
     where = f"{path.name}, row {number}"
-    if any(field.strip() for field in record[len(columns) :]):
+    if any(cell.strip() for cell in record[len(columns) :]):
         msg = f"{where}: more fields than the header has columns"
         raise LoadError(msg)
     cells = [*record[: len(columns)], *([""] * (len(columns) - len(record)))]
@@ -163,7 +170,7 @@ def _build_export(
     rows = tuple(
         _build_row(path, columns, record, number)
         for number, record in enumerate(records, start=2)
-        if any(field.strip() for field in record)
+        if any(cell.strip() for cell in record)
     )
     return Export(path, columns, rows)
 
@@ -361,3 +368,261 @@ def merge_exports(exports: Sequence[Export]) -> LoadResult:
 def load_exports(paths: Sequence[Path]) -> LoadResult:
     """Read and merge the given export files."""
     return merge_exports([read_export(path) for path in paths])
+
+
+class Size(StrEnum):
+    """TCGplayer's shipping size of a product."""
+
+    SMALL = "Small"
+    MEDIUM = "Medium"
+    LARGE = "Large"
+    EXTRA_LARGE = "Extra Large"
+
+
+class Basis(StrEnum):
+    """Which price is the base: TCG Low or TCG Market."""
+
+    LOW = "low"
+    MARKET = "market"
+
+
+class Reason(StrEnum):
+    """Why a row has its price: the last step that changed it."""
+
+    LOW = "TCG Low"
+    MARKET = "market"
+    MARKET_FALLBACK = "market fallback"
+    LOW_FALLBACK = "TCG Low fallback"
+    KEPT = "kept (no price data)"
+    MINIMUM = "minimum"
+    SHIPPING = "shipping adjusted"
+
+
+class Flag(StrEnum):
+    """Something the owner should look at before saving."""
+
+    UNDER_MARKET = "under half of market"
+    SHIPPING_ABOVE_BASE = "shipping above base"
+    NO_PRICE_DATA = "no price data"
+    CONFLICT = "conflicting duplicate"
+
+
+DEFAULT_RATES: Mapping[Size, Decimal] = MappingProxyType(
+    {
+        Size.SMALL: Decimal(0),
+        Size.MEDIUM: Decimal("9.99"),
+        Size.LARGE: Decimal("14.90"),
+        Size.EXTRA_LARGE: Decimal("24.99"),
+    },
+)
+ONE_CENT = Decimal("0.01")
+_UNDER_MARKET_GAP = Decimal(1)
+
+
+@dataclass(frozen=True)
+class PricingSettings:
+    """The owner's pricing settings. The Small rate is stored but never applied."""
+
+    basis: Basis = Basis.LOW
+    minimum: Decimal = Decimal("0.25")
+    rates: Mapping[Size, Decimal] = field(default_factory=lambda: DEFAULT_RATES)
+
+
+@dataclass(frozen=True)
+class Priced:
+    """A row with its new price.
+
+    `base` is the step 2 price before the shipping adjustment (`None` when the
+    row has no price data); `price` is the final price, rounded to the cent.
+    """
+
+    row: Row
+    size: Size
+    base: Decimal | None
+    price: Decimal
+    reason: Reason
+    flags: tuple[Flag, ...]
+
+
+def _base(row: Row, basis: Basis) -> tuple[Decimal | None, Reason]:
+    low, market = row.price(LOW), row.price(MARKET)
+    if basis is Basis.MARKET:
+        if market is not None:
+            return market, Reason.MARKET
+        if low is not None:
+            return low, Reason.LOW_FALLBACK
+    else:
+        if low is not None:
+            return low, Reason.LOW
+        if market is not None:
+            return market, Reason.MARKET_FALLBACK
+    return None, Reason.KEPT
+
+
+def _round_cents(value: Decimal) -> Decimal:
+    return value.quantize(ONE_CENT, rounding=ROUND_HALF_UP)
+
+
+def _flags(
+    row: Row,
+    base: Decimal | None,
+    *,
+    shipping_above_base: bool,
+) -> tuple[Flag, ...]:
+    market = row.price(MARKET)
+    found = {
+        Flag.UNDER_MARKET: (
+            base is not None
+            and market is not None
+            and base < market / 2
+            and market - base >= _UNDER_MARKET_GAP
+        ),
+        Flag.SHIPPING_ABOVE_BASE: shipping_above_base,
+        Flag.NO_PRICE_DATA: base is None,
+        Flag.CONFLICT: row.conflict,
+    }
+    return tuple(flag for flag in Flag if found[flag])
+
+
+def price_row(
+    row: Row,
+    settings: PricingSettings,
+    size: Size = Size.SMALL,
+) -> Priced:
+    """Price one row: base, shipping adjustment, minimum, rounding, in that order."""
+    base, reason = _base(row, settings.basis)
+    rate = Decimal(0) if size is Size.SMALL else settings.rates[size]
+    if base is None:
+        # No price data: keep the current price, with no shipping adjustment.
+        value = row.price(MARKETPLACE) or Decimal(0)
+        shipping_above_base = False
+    else:
+        value = base - rate
+        shipping_above_base = rate > base
+        if rate > 0:
+            reason = Reason.SHIPPING
+    if value < settings.minimum:
+        value, reason = settings.minimum, Reason.MINIMUM
+    price = _round_cents(value)
+    if price < ONE_CENT:
+        price, reason = ONE_CENT, Reason.MINIMUM
+    flags = _flags(row, base, shipping_above_base=shipping_above_base)
+    return Priced(row, size, base, price, reason, flags)
+
+
+def price_rows(
+    rows: Iterable[Row],
+    settings: PricingSettings,
+    sizes: Mapping[str, Size] | None = None,
+) -> tuple[Priced, ...]:
+    """Price rows in order; a row whose Id is not in `sizes` is Small."""
+    sizes = sizes or {}
+    return tuple(
+        price_row(row, settings, sizes.get(row.tcgplayer_id, Size.SMALL))
+        for row in rows
+    )
+
+
+@dataclass(frozen=True)
+class Summary:
+    """Counts and listed values (price times Total Quantity) for the preview."""
+
+    in_stock: int
+    dropped: int
+    changed: int
+    up: int
+    down: int
+    at_minimum: int
+    flagged: int
+    value_before: Decimal
+    value_after: Decimal
+
+
+def summarize(
+    load: LoadResult,
+    priced: Sequence[Priced],
+    settings: PricingSettings,
+) -> Summary:
+    """Summarize repricing; a blank current price counts as 0 in the listed value."""
+    minimum = max(_round_cents(settings.minimum), ONE_CENT)
+    up = down = 0
+    before = after = Decimal(0)
+    for item in priced:
+        current = item.row.price(MARKETPLACE)
+        quantity = item.row.total_quantity
+        up += current is None or item.price > current
+        down += current is not None and item.price < current
+        before += (current or Decimal(0)) * quantity
+        after += item.price * quantity
+    return Summary(
+        in_stock=len(load.rows),
+        dropped=load.dropped,
+        changed=up + down,
+        up=up,
+        down=down,
+        at_minimum=sum(item.price == minimum for item in priced),
+        flagged=sum(bool(item.flags) for item in priced),
+        value_before=before,
+        value_after=after,
+    )
+
+
+def format_price(price: Decimal) -> str:
+    """Return a price as the export writes it, with four decimal places."""
+    return f"{price:.4f}"
+
+
+def write_repriced(
+    path: Path, columns: Sequence[str], priced: Iterable[Priced]
+) -> None:
+    """Write the repriced rows in the export's layout; never overwrites `path`.
+
+    A write that fails partway removes the partial file it created.
+    """
+    with path.open("x", encoding="utf-8", newline="") as handle:
+        try:
+            writer = csv.writer(
+                handle,
+                quoting=csv.QUOTE_ALL,
+                lineterminator="\r\n",
+            )
+            writer.writerow(columns)
+            for item in priced:
+                values = {
+                    **item.row.values,
+                    MARKETPLACE: format_price(item.price),
+                    ADD_QUANTITY: "0",
+                }
+                writer.writerow([values[column] for column in columns])
+        except BaseException:
+            handle.close()
+            path.unlink(missing_ok=True)
+            raise
+
+
+def repriced_path(first_input: Path, today: date, counter: int = 1) -> Path:
+    """Return `<name>_repriced_<date>.csv` beside the input, `_<n>` from 2 on."""
+    suffix = f"_{counter}" if counter > 1 else ""
+    name = f"{first_input.stem}_repriced_{today.isoformat()}{suffix}.csv"
+    return first_input.with_name(name)
+
+
+def save_repriced(
+    first_input: Path,
+    columns: Sequence[str],
+    priced: Sequence[Priced],
+    today: date,
+) -> Path:
+    """Save beside the first input under a name that is not taken; return it."""
+    counter = 1
+    while True:
+        path = repriced_path(first_input, today, counter)
+        try:
+            write_repriced(path, columns, priced)
+        except FileExistsError:
+            counter += 1
+        except OSError as error:
+            msg = f"{path.name}: cannot save the file ({error})"
+            raise SaveError(msg) from error
+        else:
+            return path
