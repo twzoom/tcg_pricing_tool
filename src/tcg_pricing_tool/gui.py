@@ -9,14 +9,17 @@ from __future__ import annotations
 import ctypes
 import sys
 import tkinter as tk
+from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+from tkinter import font as tkfont
 from typing import TYPE_CHECKING, Any
 
-from tcg_pricing_tool import preview, pricing
+from tcg_pricing_tool import options, preview, pricing
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from decimal import Decimal
 
 TITLE = "TCG Pricing Tool"
 DROP_HINT = "Drop exports here, or use Open…"
@@ -36,6 +39,8 @@ FILE_COLUMNS = (
     ("in_stock", "In stock", 80, True),
     ("sold_out", "Sold out dropped", 120, True),
 )
+UP_COLOR = "#d6f0d6"
+DOWN_COLOR = "#f6d6d6"
 NUMERIC_WIDTH = 100
 TEXT_WIDTH = 160
 
@@ -63,6 +68,20 @@ class App:
         self.last_folder: str | None = None
         self.search = tk.StringVar()
         self.summary = tk.StringVar(value=NO_FILES)
+        self.status = tk.StringVar()
+        self.priced: tuple[pricing.Priced, ...] = ()
+        self.totals: pricing.Summary | None = None
+        self.basis = tk.StringVar(value=pricing.Basis.LOW.value)
+        self.line = tk.StringVar(value=options.LineFilter.ALL.value)
+        self.changed_only = tk.BooleanVar(value=False)
+        defaults = pricing.PricingSettings()
+        self.minimum = defaults.minimum
+        self.rates = dict(defaults.rates)
+        self.minimum_text = tk.StringVar(value=options.format_amount(self.minimum))
+        self.rate_text = {
+            size: tk.StringVar(value=options.format_amount(self.rates[size]))
+            for size in options.RATE_LABELS
+        }
         root.title(TITLE)
         root.geometry("1100x700")
         root.minsize(800, 500)
@@ -79,8 +98,17 @@ class App:
             sticky="ew",
             pady=(8, 0),
         )
-        save = ttk.Button(frame, text="Save…", state=tk.DISABLED)
-        save.grid(row=4, column=0, sticky="e", pady=(8, 0))
+        bottom = ttk.Frame(frame)
+        bottom.grid(row=4, column=0, sticky="ew", pady=(8, 0))
+        bottom.columnconfigure(0, weight=1)
+        ttk.Label(bottom, textvariable=self.status).grid(row=0, column=0, sticky="w")
+        self.save_button = ttk.Button(
+            bottom,
+            text="Save",
+            command=self.save,
+            state=tk.DISABLED,
+        )
+        self.save_button.grid(row=0, column=1, sticky="e")
         if can_drop:
             self._register_drop(root)
         self.search.trace_add("write", lambda *_: self._refresh_preview())
@@ -123,12 +151,88 @@ class App:
     def _build_options(self, parent: ttk.Frame) -> None:
         box = ttk.LabelFrame(parent, text="Options", padding=6)
         box.grid(row=1, column=0, sticky="ew", pady=8)
-        ttk.Label(
+        ttk.Label(box, text="Price basis:").pack(side=tk.LEFT)
+        for text, basis in (
+            ("TCG Low", pricing.Basis.LOW),
+            ("Market", pricing.Basis.MARKET),
+        ):
+            ttk.Radiobutton(
+                box,
+                text=text,
+                value=basis.value,
+                variable=self.basis,
+                command=self._reprice,
+            ).pack(side=tk.LEFT, padx=(6, 0))
+        self._money_entry(box, options.MINIMUM_LABEL, self.minimum_text, None)
+        for size, label in options.RATE_LABELS.items():
+            self._money_entry(box, label, self.rate_text[size], size)
+        ttk.Label(box, text="Product line:").pack(side=tk.LEFT, padx=(16, 0))
+        choice = ttk.Combobox(
             box,
-            text="Nothing here yet: price basis, minimum price, shipping and "
-            "product line arrive with the pricing issue.",
-            foreground="gray40",
-        ).pack(anchor=tk.W)
+            textvariable=self.line,
+            values=[line.value for line in options.LineFilter],
+            state="readonly",
+            width=18,
+        )
+        choice.pack(side=tk.LEFT, padx=6)
+        choice.bind("<<ComboboxSelected>>", lambda _: self._refresh_preview())
+
+    def _money_entry(
+        self,
+        parent: tk.Misc,
+        label: str,
+        text: tk.StringVar,
+        size: pricing.Size | None,
+    ) -> None:
+        ttk.Label(parent, text=f"{label.removesuffix(' price')}: $").pack(
+            side=tk.LEFT,
+            padx=(16, 0),
+        )
+        entry = ttk.Entry(parent, textvariable=text, width=7)
+        entry.pack(side=tk.LEFT)
+        text.trace_add("write", lambda *_: self._live_money(label, text, size))
+        entry.bind("<Return>", lambda _: self._commit_money(label, text, size))
+        entry.bind("<FocusOut>", lambda _: self._commit_money(label, text, size))
+
+    def _current(self, size: pricing.Size | None) -> Decimal:
+        return self.minimum if size is None else self.rates[size]
+
+    def _store(self, size: pricing.Size | None, value: Decimal) -> None:
+        if size is None:
+            self.minimum = value
+        else:
+            self.rates[size] = value
+
+    def _live_money(
+        self,
+        label: str,
+        text: tk.StringVar,
+        size: pricing.Size | None,
+    ) -> None:
+        """Re-run the rules as the text parses; refuse bad text on commit."""
+        value, error = options.update_money(self._current(size), text.get(), label)
+        if error is None and value != self._current(size):
+            self._store(size, value)
+            self.status.set("")
+            self._reprice()
+
+    def _commit_all_money(self) -> None:
+        """Refuse any bad text still in an entry before the file is written."""
+        self._commit_money(options.MINIMUM_LABEL, self.minimum_text, None)
+        for size, label in options.RATE_LABELS.items():
+            self._commit_money(label, self.rate_text[size], size)
+
+    def _commit_money(
+        self,
+        label: str,
+        text: tk.StringVar,
+        size: pricing.Size | None,
+    ) -> None:
+        """Keep the last good value and say why when the text was refused."""
+        value, error = options.update_money(self._current(size), text.get(), label)
+        if error:
+            self.status.set(error)
+            text.set(options.format_amount(value))
 
     def _build_preview(self, parent: ttk.Frame) -> None:
         box = ttk.LabelFrame(parent, text="Preview", padding=6)
@@ -139,12 +243,25 @@ class App:
         top.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
         ttk.Label(top, text="Search:").pack(side=tk.LEFT)
         ttk.Entry(top, textvariable=self.search, width=40).pack(side=tk.LEFT, padx=6)
+        ttk.Checkbutton(
+            top,
+            text="Changed only",
+            variable=self.changed_only,
+            command=self._refresh_preview,
+        ).pack(side=tk.LEFT, padx=12)
         self.table = ttk.Treeview(
             box,
-            columns=[column.key for column in preview.COLUMNS],
+            columns=[
+                column.key for column in (*preview.COLUMNS, *preview.PRICED_COLUMNS)
+            ],
             show="headings",
         )
-        for column in preview.COLUMNS:
+        self.table.tag_configure("up", background=UP_COLOR)
+        self.table.tag_configure("down", background=DOWN_COLOR)
+        self.bold = tkfont.nametofont("TkDefaultFont").copy()
+        self.bold.configure(weight="bold")
+        self.table.tag_configure("flagged", font=self.bold)
+        for column in (*preview.COLUMNS, *preview.PRICED_COLUMNS):
             self.table.heading(
                 column.key,
                 text=column.heading,
@@ -227,8 +344,47 @@ class App:
                         f"{summary.sold_out:,}",
                     ),
                 )
-        self.summary.set(preview.summary_text(self.result) if self.result else NO_FILES)
+        self._reprice()
+
+    def _settings(self) -> pricing.PricingSettings:
+        return pricing.PricingSettings(
+            basis=pricing.Basis(self.basis.get()),
+            minimum=self.minimum,
+            rates=dict(self.rates),
+        )
+
+    def _reprice(self) -> None:
+        """Run the rules on every loaded row and refresh the window."""
+        if self.result:
+            settings = self._settings()
+            priced = pricing.price_rows(self.result.rows, settings)
+            self.priced = options.rows_to_save(priced)
+            self.totals = pricing.summarize(self.result, self.priced, settings)
+            self.summary.set(preview.summary_text(self.result, self.totals))
+        else:
+            self.priced = ()
+            self.totals = None
+            self.summary.set(NO_FILES)
+        self.save_button.configure(state=tk.NORMAL if self.result else tk.DISABLED)
         self._refresh_preview()
+
+    def save(self) -> None:
+        """Write every in-stock row, whatever the preview shows."""
+        if not self.result:
+            return
+        self._commit_all_money()
+        today = datetime.now().astimezone().date()
+        try:
+            path = pricing.save_repriced(
+                self.result.files[0].path,
+                self.result.columns,
+                options.rows_to_save(self.priced),
+                today,
+            )
+        except pricing.SaveError as error:
+            messagebox.showerror("Could not save", str(error), parent=self.root)
+            return
+        self.status.set(f"Saved {len(self.priced):,} rows to {path}")
 
     def _sort_by(self, key: str) -> None:
         self.descending = self.sort_key == key and not self.descending
@@ -244,15 +400,35 @@ class App:
         self.table.delete(*self.table.get_children())
         if not self.result:
             return
-        rows = preview.filter_rows(self.result.rows, self.search.get())
+        shown = options.visible_rows(
+            self.priced,
+            options.LineFilter(self.line.get()),
+            changed_only=self.changed_only.get(),
+        )
+        by_id = {item.row.tcgplayer_id: item for item in shown}
+        rows = preview.filter_rows([item.row for item in shown], self.search.get())
+        items = [by_id[row.tcgplayer_id] for row in rows]
         if self.sort_key:
-            rows = preview.sort_rows(rows, self.sort_key, descending=self.descending)
-        for row in rows:
+            items = preview.sort_priced(
+                items,
+                self.sort_key,
+                descending=self.descending,
+            )
+        for item in items:
+            row = item.row
+            direction = options.change_direction(
+                row.price(pricing.MARKETPLACE),
+                item.price,
+            )
+            tags = ([direction.value] if direction else []) + (
+                ["flagged"] if item.flags else []
+            )
             self.table.insert(
                 "",
                 tk.END,
                 iid=row.tcgplayer_id,
-                values=preview.row_values(row),
+                values=preview.priced_values(item),
+                tags=tags,
             )
 
 
