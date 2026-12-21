@@ -197,9 +197,12 @@ class App:
         """Add files to what is loaded; show the ones that fail in one box."""
         self.exports, errors = pricing.add_exports(self.exports, paths)
         if errors:
+            message = "\n".join(errors)
+            if self.exports:
+                message += "\n\nEarlier files are still loaded."
             messagebox.showerror(
                 "Could not load some files",
-                "\n".join(errors),
+                message,
                 parent=self.root,
             )
         self._reload()

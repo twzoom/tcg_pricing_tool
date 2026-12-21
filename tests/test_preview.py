@@ -82,6 +82,20 @@ def test_sort_numeric_by_value(tmp_path: Path) -> None:
     assert _ids(preview.sort_rows(rows, "qty", descending=True)) == ["3", "1", "2"]
 
 
+def test_sort_price_by_value(tmp_path: Path) -> None:
+    rows = _rows(
+        tmp_path,
+        [
+            make_row(TCGplayer_Id="1", TCG_Low_Price="10.0000"),
+            make_row(TCGplayer_Id="2", TCG_Low_Price="9.0000"),
+            make_row(TCGplayer_Id="3", TCG_Low_Price="9.5000"),
+        ],
+    )
+
+    assert _ids(preview.sort_rows(rows, "low")) == ["2", "3", "1"]
+    assert _ids(preview.sort_rows(rows, "low", descending=True)) == ["1", "3", "2"]
+
+
 def test_sort_blanks_last(tmp_path: Path) -> None:
     rows = _rows(
         tmp_path,
