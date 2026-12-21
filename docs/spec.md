@@ -148,8 +148,8 @@ File name: the first input's name plus `_repriced` and the date as `YYYY-MM-DD`,
 an existing file (a counter is added instead).
 
 TCGplayer’s help doesn’t say what happens to products left out of the file. The safe reading is that they stay as
-they are, which is what dropping sold-out rows relies on. The owner confirms it with a small test import (see Open
-questions).
+they are, which is what dropping sold-out rows relies on. The owner has decided to assume this (Dec 20, 2026) and
+will confirm it with a full test import once the tool is finished (see Open questions).
 
 ## GUI design
 
@@ -224,8 +224,10 @@ tests in CI.
 
 ## Open questions
 
-- [ ] Does a test import confirm that products left out of the file keep their current listing? Owner's steps, done
-  by hand on TCGplayer once the tool can save:
+- [x] Do products left out of the file keep their current listing? Decided Dec 20, 2026: the owner reports the
+  import worked fine and asks to assume they do, so the tool keeps dropping sold-out rows. This is an assumption,
+  not a verified result. The owner will do the full test by hand once the tool is finished, and reopen this
+  question and the sold-out rule if a left-out product changed:
   1. Save a repriced file with two or three rows whose new prices he is happy to have go live.
   2. Import it with Pricing > Import and check that Staged Inventory shows those rows with the new prices.
   3. Press Move to Live.
