@@ -100,6 +100,9 @@ def _json(**changes: object) -> bytes:
         _json(sizes={"1": "Huge"}),
         _json(sizes={" ": "Large"}),
         _json(version=2),
+        _json(version=True),
+        b'{"minimum": ' + b"1" * 5000 + b"}",
+        b"[" * 100000,
         b"\xff\xfe\x00bad",
     ],
 )

@@ -326,17 +326,17 @@ class App:
             editor, self.editor = self.editor, None
             editor.destroy()
 
-    def _on_table_click(self, event: tk.Event) -> None:
+    def _on_table_click(self, event: tk.Event) -> str | None:
         self._close_editor()
         if (
             self.table.identify_region(event.x, event.y) != "cell"
             or self.table.identify_column(event.x) != self._size_column()
         ):
-            return
+            return None
         iid = self.table.identify_row(event.y)
         box = self.table.bbox(iid, "size") if iid else None
         if not box:
-            return
+            return None
         x, y, width, height = box
         current = next(
             (item.size for item in self.priced if item.row.tcgplayer_id == iid),
@@ -352,8 +352,19 @@ class App:
         editor.focus_set()
         editor.bind("<<ComboboxSelected>>", lambda _: self._size_chosen(iid, editor))
         editor.bind("<Escape>", lambda _: self._close_editor())
-        editor.bind("<FocusOut>", lambda _: self._close_editor())
+        editor.bind("<FocusOut>", lambda _: editor.after_idle(self._focus_left, editor))
         self.editor = editor
+        self.table.selection_set(iid)
+        editor.after_idle(lambda: editor.event_generate("<Button-1>"))
+        return "break"
+
+    def _focus_left(self, editor: ttk.Combobox) -> None:
+        """Close the editor when focus went anywhere but its own drop-down list."""
+        if self.editor is not editor:
+            return
+        focus = str(self.root.tk.call("focus"))
+        if not focus.startswith(str(editor)):
+            self._close_editor()
 
     def _size_column(self) -> str:
         keys = [column.key for column in (*preview.COLUMNS, *preview.PRICED_COLUMNS)]

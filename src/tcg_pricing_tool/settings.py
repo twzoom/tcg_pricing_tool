@@ -103,8 +103,9 @@ def from_json(data: object) -> Settings:
     if not isinstance(data, dict):
         msg = "the top level is not an object"
         raise SettingsError(msg)
-    if data.get("version", VERSION) != VERSION:
-        msg = f"unknown version {data['version']!r}"
+    version = data.get("version", VERSION)
+    if type(version) is not int or version != VERSION:
+        msg = f"unknown version {version!r}"
         raise SettingsError(msg)
     defaults = PricingSettings()
     basis = defaults.basis
@@ -143,7 +144,7 @@ def load_settings(path: Path) -> Loaded:
         return _unreadable(path, str(error))
     try:
         return Loaded(from_json(json.loads(text)), None, writable=True)
-    except (json.JSONDecodeError, SettingsError) as error:
+    except (ValueError, RecursionError, SettingsError) as error:
         return _unreadable(path, str(error))
 
 
