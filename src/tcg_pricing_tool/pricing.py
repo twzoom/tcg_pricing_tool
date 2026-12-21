@@ -19,6 +19,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
+    from datetime import date
     from pathlib import Path
 
 ID = "TCGplayer Id"
@@ -49,6 +50,10 @@ PRICE_COLUMNS = (MARKET, DIRECT_LOW, LOW_WITH_SHIPPING, LOW, MARKETPLACE)
 
 class LoadError(Exception):
     """A file could not be loaded; the message is shown to the owner as-is."""
+
+
+class SaveError(Exception):
+    """The repriced file could not be saved; the message names the file."""
 
 
 @dataclass(frozen=True)
@@ -560,3 +565,52 @@ def summarize(
         value_before=before,
         value_after=after,
     )
+
+
+def format_price(price: Decimal) -> str:
+    """Return a price as the export writes it, with four decimal places."""
+    return f"{price:.4f}"
+
+
+def write_repriced(
+    path: Path, columns: Sequence[str], priced: Iterable[Priced]
+) -> None:
+    """Write the repriced rows in the export's layout; never overwrites `path`."""
+    with path.open("x", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, quoting=csv.QUOTE_ALL, lineterminator="\r\n")
+        writer.writerow(columns)
+        for item in priced:
+            values = {
+                **item.row.values,
+                MARKETPLACE: format_price(item.price),
+                ADD_QUANTITY: "0",
+            }
+            writer.writerow([values[column] for column in columns])
+
+
+def repriced_path(first_input: Path, today: date, counter: int = 1) -> Path:
+    """Return `<name>_repriced_<date>.csv` beside the input, `_<n>` from 2 on."""
+    suffix = f"_{counter}" if counter >= 2 else ""  # noqa: PLR2004
+    name = f"{first_input.stem}_repriced_{today.isoformat()}{suffix}.csv"
+    return first_input.with_name(name)
+
+
+def save_repriced(
+    first_input: Path,
+    columns: Sequence[str],
+    priced: Sequence[Priced],
+    today: date,
+) -> Path:
+    """Save beside the first input under a name that is not taken; return it."""
+    counter = 1
+    while True:
+        path = repriced_path(first_input, today, counter)
+        try:
+            write_repriced(path, columns, priced)
+        except FileExistsError:
+            counter += 1
+        except OSError as error:
+            msg = f"{path.name}: cannot save the file ({error})"
+            raise SaveError(msg) from error
+        else:
+            return path
