@@ -13,7 +13,8 @@ to import back. The spec is `docs/spec.md`.
   saved item sizes by TCGplayer Id.
 - `tests/`: pytest on made-up rows in the export's layout and hand-made edge cases, never a copy of a real export.
 - Run it with `uv run tcg-pricer`; tests with `uv run pytest`; all checks with `py-check --full`.
-- No CI for now (`no_ci = true`): checks run locally.
+- CI (`.github/workflows/ci.yml`, one Ubuntu job on pull requests) runs the full suite; `merge.yml` merges
+  `merge:auto` PRs once it passes. No GUI tests in CI.
 
 ## Workflow
 
@@ -24,7 +25,7 @@ Use independent reviewers when required by the workflow.
 
 ## Rules
 
-- Run `py-check` while coding. With no CI, `ship` runs the full suite locally. Add regression tests for fixes
+- Run `py-check` while coding. CI runs the full suite and `ship` only what CI cannot. Add regression tests for fixes
   and tests for new behavior. Never bypass hooks.
 - Use uv for Python commands. Write commit messages to a file and use `git commit -F <file>`.
 
