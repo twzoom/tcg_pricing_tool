@@ -16,11 +16,12 @@ from tcg_pricing_tool.options import (
     LineFilter,
     OptionError,
     change_direction,
-    filter_rows,
     format_amount,
     format_change,
     line_matches,
     parse_money,
+    rows_in_line,
+    rows_to_save,
     update_money,
     visible_rows,
 )
@@ -142,10 +143,10 @@ def _loaded(tmp_path: Path) -> tuple[Row, ...]:
         (LineFilter.OTHER, ["1002", "1003"]),
     ],
 )
-def test_filter_rows_keeps_order(
+def test_rows_in_line_keeps_order(
     tmp_path: Path, choice: LineFilter, ids: list[str]
 ) -> None:
-    kept = filter_rows(_loaded(tmp_path), choice)
+    kept = rows_in_line(_loaded(tmp_path), choice)
 
     assert [row.tcgplayer_id for row in kept] == ids
 
@@ -234,12 +235,16 @@ def test_visible_rows_filter_and_changed_only(tmp_path: Path) -> None:
 
 
 def test_save_holds_every_row_whatever_is_shown(tmp_path: Path) -> None:
-    path, priced, total = _priced(tmp_path)
+    path, priced, _ = _priced(tmp_path)
     shown = visible_rows(priced, LineFilter.MAGIC, changed_only=True)
 
     saved = save_repriced(
-        path, load_exports([path]).columns, priced, date(2026, 12, 20)
+        path,
+        load_exports([path]).columns,
+        rows_to_save(priced),
+        date(2026, 12, 20),
     )
 
-    assert len(shown) == 1
-    assert len(read_export(saved).rows) == total
+    assert [item.row.tcgplayer_id for item in shown] == ["2001"]
+    ids = [row.tcgplayer_id for row in read_export(saved).rows]
+    assert ids == ["2000", "2001", "2002", "2003"]

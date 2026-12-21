@@ -12,6 +12,7 @@ import tkinter as tk
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+from tkinter import font as tkfont
 from typing import TYPE_CHECKING, Any
 
 from tcg_pricing_tool import options, preview, pricing
@@ -103,7 +104,7 @@ class App:
         ttk.Label(bottom, textvariable=self.status).grid(row=0, column=0, sticky="w")
         self.save_button = ttk.Button(
             bottom,
-            text="Save…",
+            text="Save",
             command=self.save,
             state=tk.DISABLED,
         )
@@ -215,6 +216,12 @@ class App:
             self.status.set("")
             self._reprice()
 
+    def _commit_all_money(self) -> None:
+        """Refuse any bad text still in an entry before the file is written."""
+        self._commit_money(options.MINIMUM_LABEL, self.minimum_text, None)
+        for size, label in options.RATE_LABELS.items():
+            self._commit_money(label, self.rate_text[size], size)
+
     def _commit_money(
         self,
         label: str,
@@ -251,13 +258,14 @@ class App:
         )
         self.table.tag_configure("up", background=UP_COLOR)
         self.table.tag_configure("down", background=DOWN_COLOR)
-        self.table.tag_configure("flagged", font=("TkDefaultFont", 9, "bold"))
+        self.bold = tkfont.nametofont("TkDefaultFont").copy()
+        self.bold.configure(weight="bold")
+        self.table.tag_configure("flagged", font=self.bold)
         for column in (*preview.COLUMNS, *preview.PRICED_COLUMNS):
-            sortable = column in preview.COLUMNS
             self.table.heading(
                 column.key,
                 text=column.heading,
-                command=(lambda key=column.key: self._sort_by(key)) if sortable else "",
+                command=lambda key=column.key: self._sort_by(key),
             )
             self.table.column(
                 column.key,
@@ -349,7 +357,8 @@ class App:
         """Run the rules on every loaded row and refresh the window."""
         if self.result:
             settings = self._settings()
-            self.priced = pricing.price_rows(self.result.rows, settings)
+            priced = pricing.price_rows(self.result.rows, settings)
+            self.priced = options.rows_to_save(priced)
             self.totals = pricing.summarize(self.result, self.priced, settings)
             self.summary.set(preview.summary_text(self.result, self.totals))
         else:
@@ -363,12 +372,13 @@ class App:
         """Write every in-stock row, whatever the preview shows."""
         if not self.result:
             return
+        self._commit_all_money()
         today = datetime.now().astimezone().date()
         try:
             path = pricing.save_repriced(
                 self.result.files[0].path,
                 self.result.columns,
-                self.priced,
+                options.rows_to_save(self.priced),
                 today,
             )
         except pricing.SaveError as error:
@@ -397,10 +407,15 @@ class App:
         )
         by_id = {item.row.tcgplayer_id: item for item in shown}
         rows = preview.filter_rows([item.row for item in shown], self.search.get())
+        items = [by_id[row.tcgplayer_id] for row in rows]
         if self.sort_key:
-            rows = preview.sort_rows(rows, self.sort_key, descending=self.descending)
-        for row in rows:
-            item = by_id[row.tcgplayer_id]
+            items = preview.sort_priced(
+                items,
+                self.sort_key,
+                descending=self.descending,
+            )
+        for item in items:
+            row = item.row
             direction = options.change_direction(
                 row.price(pricing.MARKETPLACE),
                 item.price,

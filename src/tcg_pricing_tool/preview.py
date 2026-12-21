@@ -146,6 +146,43 @@ def sort_rows(
     return present + blank
 
 
+_PRICED_TEXT = {
+    "reason": lambda item: item.reason.value,
+    "size": lambda item: item.size.value,
+    "flags": lambda item: ", ".join(flag.value for flag in item.flags),
+}
+
+
+def _priced_number(item: pricing.Priced, key: str) -> Decimal:
+    if key == "new":
+        return item.price
+    return item.price - (item.row.price(pricing.MARKETPLACE) or Decimal(0))
+
+
+def sort_priced(
+    items: Sequence[pricing.Priced],
+    key: str,
+    *,
+    descending: bool = False,
+) -> list[pricing.Priced]:
+    """Sort priced rows by any preview column; ties keep order."""
+    if key in _PRICED_TEXT:
+        return sorted(
+            items,
+            key=lambda item: _PRICED_TEXT[key](item).casefold(),
+            reverse=descending,
+        )
+    if key in ("new", "change"):
+        return sorted(
+            items,
+            key=lambda item: _priced_number(item, key),
+            reverse=descending,
+        )
+    by_id = {item.row.tcgplayer_id: item for item in items}
+    rows = sort_rows([item.row for item in items], key, descending=descending)
+    return [by_id[row.tcgplayer_id] for row in rows]
+
+
 def _count(number: int, singular: str, plural: str | None = None) -> str:
     return f"{number:,} {singular if number == 1 else plural or singular + 's'}"
 

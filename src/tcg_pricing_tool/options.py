@@ -82,7 +82,7 @@ def line_matches(product_line: str, choice: LineFilter) -> bool:
     return value == choice
 
 
-def filter_rows(rows: Iterable[Row], choice: LineFilter) -> tuple[Row, ...]:
+def rows_in_line(rows: Iterable[Row], choice: LineFilter) -> tuple[Row, ...]:
     """Keep the rows whose Product Line passes the filter, in order."""
     return tuple(
         row for row in rows if line_matches(row.values.get(PRODUCT_LINE, ""), choice)
@@ -122,6 +122,14 @@ def format_change(current: Decimal | None, new: Decimal) -> str:
         )
         text += f" ({sign}{percent}%)"
     return text
+
+
+def rows_to_save(priced: Iterable[Priced]) -> tuple[Priced, ...]:
+    """Return the rows Save writes: every in-stock row.
+
+    The product line filter and "Changed only" narrow the preview, never the file.
+    """
+    return tuple(priced)
 
 
 def visible_rows(

@@ -241,3 +241,32 @@ def test_priced_values_and_summary_text(tmp_path: Path) -> None:
         "2 in stock · 0 sold-out rows dropped · 1 changed (1 down, 0 up)"
         " · 0 at the minimum · 0 flagged · listed value $6.27 to $5.94"
     )
+
+
+def test_sort_priced_by_new_columns(tmp_path: Path) -> None:
+    path = write_csv(
+        tmp_path / "a.csv",
+        [
+            make_row(
+                TCGplayer_Id="1", TCG_Low_Price="2.00", TCG_Marketplace_Price="2.50"
+            ),
+            make_row(
+                TCGplayer_Id="2", TCG_Low_Price="0.99", TCG_Marketplace_Price="0.50"
+            ),
+            make_row(
+                TCGplayer_Id="3", TCG_Low_Price="5.00", TCG_Marketplace_Price="5.00"
+            ),
+        ],
+    )
+    load = pricing.load_exports([path])
+    items = pricing.price_rows(load.rows, pricing.PricingSettings())
+
+    def ids(key: str, *, descending: bool = False) -> list[str]:
+        sorted_items = preview.sort_priced(items, key, descending=descending)
+        return [item.row.tcgplayer_id for item in sorted_items]
+
+    assert ids("new") == ["2", "1", "3"]
+    assert ids("change") == ["1", "3", "2"]
+    assert ids("change", descending=True) == ["2", "3", "1"]
+    assert ids("reason") == ["1", "2", "3"]
+    assert ids("product") == ["1", "2", "3"]
