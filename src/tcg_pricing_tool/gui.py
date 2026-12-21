@@ -15,7 +15,7 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 from typing import TYPE_CHECKING, Any
 
-from tcg_pricing_tool import options, preview, pricing
+from tcg_pricing_tool import options, preview, pricing, settings
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -58,9 +58,24 @@ def _set_dpi_awareness() -> None:
 class App:
     """The window and the state behind it."""
 
-    def __init__(self, root: tk.Tk, *, can_drop: bool) -> None:
-        """Build the window; `can_drop` is whether drag and drop loaded."""
+    def __init__(
+        self,
+        root: tk.Tk,
+        *,
+        can_drop: bool,
+        settings_path: Path | None = None,
+        loaded: settings.Loaded | None = None,
+    ) -> None:
+        """Build the window; `can_drop` is whether drag and drop loaded.
+
+        `loaded` holds the saved settings read from `settings_path`; without
+        them the window starts from the defaults and saves nothing.
+        """
         self.root = root
+        self.settings_path = settings_path
+        loaded = loaded or settings.Loaded(settings.Settings(), None, writable=False)
+        self.writable = loaded.writable and settings_path is not None
+        self.editor: ttk.Combobox | None = None
         self.exports: list[pricing.Export] = []
         self.result: pricing.LoadResult | None = None
         self.sort_key: str | None = None
@@ -71,12 +86,13 @@ class App:
         self.status = tk.StringVar()
         self.priced: tuple[pricing.Priced, ...] = ()
         self.totals: pricing.Summary | None = None
-        self.basis = tk.StringVar(value=pricing.Basis.LOW.value)
+        saved = loaded.settings
+        self.saved_sizes: dict[str, pricing.Size] = dict(saved.sizes)
+        self.basis = tk.StringVar(value=saved.pricing.basis.value)
         self.line = tk.StringVar(value=options.LineFilter.ALL.value)
         self.changed_only = tk.BooleanVar(value=False)
-        defaults = pricing.PricingSettings()
-        self.minimum = defaults.minimum
-        self.rates = dict(defaults.rates)
+        self.minimum = saved.pricing.minimum
+        self.rates = dict(saved.pricing.rates)
         self.minimum_text = tk.StringVar(value=options.format_amount(self.minimum))
         self.rate_text = {
             size: tk.StringVar(value=options.format_amount(self.rates[size]))
@@ -112,6 +128,7 @@ class App:
         if can_drop:
             self._register_drop(root)
         self.search.trace_add("write", lambda *_: self._refresh_preview())
+        self._announce(loaded)
 
     def _build_files(self, parent: ttk.Frame, *, can_drop: bool) -> None:
         box = ttk.LabelFrame(parent, text="Files", padding=6)
@@ -161,7 +178,7 @@ class App:
                 text=text,
                 value=basis.value,
                 variable=self.basis,
-                command=self._reprice,
+                command=self._options_changed,
             ).pack(side=tk.LEFT, padx=(6, 0))
         self._money_entry(box, options.MINIMUM_LABEL, self.minimum_text, None)
         for size, label in options.RATE_LABELS.items():
@@ -214,7 +231,7 @@ class App:
         if error is None and value != self._current(size):
             self._store(size, value)
             self.status.set("")
-            self._reprice()
+            self._options_changed()
 
     def _commit_all_money(self) -> None:
         """Refuse any bad text still in an entry before the file is written."""
@@ -275,12 +292,106 @@ class App:
         vertical = ttk.Scrollbar(box, orient=tk.VERTICAL, command=self.table.yview)
         horizontal = ttk.Scrollbar(box, orient=tk.HORIZONTAL, command=self.table.xview)
         self.table.configure(
-            yscrollcommand=vertical.set,
-            xscrollcommand=horizontal.set,
+            yscrollcommand=lambda *args: self._scrolled(vertical, *args),
+            xscrollcommand=lambda *args: self._scrolled(horizontal, *args),
         )
+        self.table.bind("<Button-1>", self._on_table_click, add="+")
         self.table.grid(row=1, column=0, sticky="nsew")
         vertical.grid(row=1, column=1, sticky="ns")
         horizontal.grid(row=2, column=0, sticky="ew")
+
+    def _announce(self, loaded: settings.Loaded) -> None:
+        """Say once what loading the settings did: a status line or a warning box."""
+        message = loaded.message
+        if not message:
+            return
+        if loaded.writable:
+            self.status.set(message)
+        else:
+            self.root.after_idle(
+                lambda: messagebox.showwarning(
+                    "Settings not loaded", message, parent=self.root
+                )
+            )
+
+    def _scrolled(
+        self, bar: ttk.Scrollbar, first: float | str, last: float | str
+    ) -> None:
+        """Move a scrollbar and close the size editor, which would be misplaced."""
+        bar.set(first, last)
+        self._close_editor()
+
+    def _close_editor(self) -> None:
+        if self.editor is not None:
+            editor, self.editor = self.editor, None
+            editor.destroy()
+
+    def _on_table_click(self, event: tk.Event) -> str | None:
+        self._close_editor()
+        if (
+            self.table.identify_region(event.x, event.y) != "cell"
+            or self.table.identify_column(event.x) != self._size_column()
+        ):
+            return None
+        iid = self.table.identify_row(event.y)
+        box = self.table.bbox(iid, "size") if iid else None
+        if not box:
+            return None
+        x, y, width, height = box
+        current = next(
+            (item.size for item in self.priced if item.row.tcgplayer_id == iid),
+            pricing.Size.SMALL,
+        )
+        editor = ttk.Combobox(
+            self.table,
+            values=[size.value for size in pricing.Size],
+            state="readonly",
+        )
+        editor.set(current.value)
+        editor.place(x=x, y=y, width=width, height=height)
+        editor.focus_set()
+        editor.bind("<<ComboboxSelected>>", lambda _: self._size_chosen(iid, editor))
+        editor.bind("<Escape>", lambda _: self._close_editor())
+        editor.bind("<FocusOut>", lambda _: editor.after_idle(self._focus_left, editor))
+        self.editor = editor
+        self.table.selection_set(iid)
+        editor.after_idle(lambda: editor.event_generate("<Button-1>"))
+        return "break"
+
+    def _focus_left(self, editor: ttk.Combobox) -> None:
+        """Close the editor when focus went anywhere but its own drop-down list."""
+        if self.editor is not editor:
+            return
+        focus = str(self.root.tk.call("focus"))
+        if not focus.startswith(str(editor)):
+            self._close_editor()
+
+    def _size_column(self) -> str:
+        keys = [column.key for column in (*preview.COLUMNS, *preview.PRICED_COLUMNS)]
+        return f"#{keys.index('size') + 1}"
+
+    def _size_chosen(self, iid: str, editor: ttk.Combobox) -> None:
+        size = pricing.Size(editor.get())
+        self._close_editor()
+        self.saved_sizes[iid] = size
+        self._options_changed(select=iid)
+
+    def _save_settings(self) -> None:
+        """Write the settings file; a failure is reported, never raised."""
+        if not self.writable or self.settings_path is None:
+            return
+        try:
+            settings.save_settings(
+                self.settings_path,
+                settings.Settings(self._pricing_settings(), dict(self.saved_sizes)),
+            )
+        except settings.SettingsError as error:
+            self.status.set(str(error))
+
+    def _options_changed(self, *, select: str | None = None) -> None:
+        """Save the settings, then run the rules again."""
+        self._save_settings()
+        self._reprice(select=select)
 
     def _register_drop(self, root: tk.Tk) -> None:
         from tkinterdnd2 import DND_FILES  # noqa: PLC0415
@@ -346,27 +457,28 @@ class App:
                 )
         self._reprice()
 
-    def _settings(self) -> pricing.PricingSettings:
+    def _pricing_settings(self) -> pricing.PricingSettings:
         return pricing.PricingSettings(
             basis=pricing.Basis(self.basis.get()),
             minimum=self.minimum,
             rates=dict(self.rates),
         )
 
-    def _reprice(self) -> None:
+    def _reprice(self, *, select: str | None = None) -> None:
         """Run the rules on every loaded row and refresh the window."""
         if self.result:
-            settings = self._settings()
-            priced = pricing.price_rows(self.result.rows, settings)
+            pricing_settings = self._pricing_settings()
+            sizes = pricing.row_sizes(self.result.rows, self.saved_sizes)
+            priced = pricing.price_rows(self.result.rows, pricing_settings, sizes)
             self.priced = options.rows_to_save(priced)
-            self.totals = pricing.summarize(self.result, self.priced, settings)
+            self.totals = pricing.summarize(self.result, self.priced, pricing_settings)
             self.summary.set(preview.summary_text(self.result, self.totals))
         else:
             self.priced = ()
             self.totals = None
             self.summary.set(NO_FILES)
         self.save_button.configure(state=tk.NORMAL if self.result else tk.DISABLED)
-        self._refresh_preview()
+        self._refresh_preview(select=select)
 
     def save(self) -> None:
         """Write every in-stock row, whatever the preview shows."""
@@ -391,7 +503,9 @@ class App:
         self.sort_key = key
         self._refresh_preview()
 
-    def _refresh_preview(self) -> None:
+    def _refresh_preview(self, *, select: str | None = None) -> None:
+        self._close_editor()
+        top = self.table.yview()[0]
         for column in preview.COLUMNS:
             arrow = ""
             if column.key == self.sort_key:
@@ -430,6 +544,10 @@ class App:
                 values=preview.priced_values(item),
                 tags=tags,
             )
+        self.table.yview_moveto(top)
+        if select is not None and self.table.exists(select):
+            self.table.selection_set(select)
+            self.table.see(select)
 
 
 def run() -> None:
@@ -443,5 +561,11 @@ def run() -> None:
         TkinterDnD.require(root)
     except (ImportError, RuntimeError, tk.TclError):
         can_drop = False
-    App(root, can_drop=can_drop)
+    path = settings.settings_path()
+    App(
+        root,
+        can_drop=can_drop,
+        settings_path=path,
+        loaded=settings.load_settings(path),
+    )
     root.mainloop()

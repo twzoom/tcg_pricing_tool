@@ -29,3 +29,7 @@ def test_gui_imports_without_window() -> None:
 
 def test_gui_leaves_loading_to_pricing() -> None:
     assert not _imports() & {"csv", "openpyxl", "zipfile"}
+
+
+def test_gui_leaves_settings_file_to_settings() -> None:
+    assert not _imports() & {"json", "platformdirs"}

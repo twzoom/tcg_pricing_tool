@@ -551,6 +551,24 @@ def price_rows(
     )
 
 
+UNOPENED = "Unopened"
+
+
+def default_size(row: Row) -> Size:
+    """Return Medium for a row whose Condition is exactly "Unopened", else Small."""
+    if row.values.get(CONDITION, "").strip() == UNOPENED:
+        return Size.MEDIUM
+    return Size.SMALL
+
+
+def row_sizes(rows: Iterable[Row], saved: Mapping[str, Size]) -> dict[str, Size]:
+    """Return each row's size by TCGplayer Id: the saved size, else the default."""
+    return {
+        row.tcgplayer_id: saved.get(row.tcgplayer_id) or default_size(row)
+        for row in rows
+    }
+
+
 @dataclass(frozen=True)
 class Summary:
     """Counts and listed values (price times Total Quantity) for the preview."""

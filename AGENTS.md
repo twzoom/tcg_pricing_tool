@@ -11,6 +11,7 @@ to import back. The spec is `docs/spec.md`.
 - `src/tcg_pricing_tool/preview.py`: the preview table's columns, search, sort and summary text. No GUI imports.
 - `src/tcg_pricing_tool/gui.py`: the window, calling into `pricing.py` and `preview.py`.
 - `src/tcg_pricing_tool/options.py`: option parsing, product line filter and change text for the window. No GUI imports.
+- `src/tcg_pricing_tool/settings.py`: `settings.json` load, check and save. No GUI imports.
 - `settings.json` in `platformdirs.user_config_dir("tcg_pricing_tool")`: price basis, minimum price, shipping rates,
   saved item sizes by TCGplayer Id.
 - `tests/`: pytest on made-up rows in the export's layout and hand-made edge cases, never a copy of a real export.
@@ -34,5 +35,4 @@ Use independent reviewers when required by the workflow.
 ## Gotchas
 
 - The command is `tcg-pricer`, the package is `tcg_pricing_tool`.
-- Dependencies not yet in `pyproject.toml` (platformdirs) arrive with the issues that need them.
 - Tkinter ships with uv-managed Python; don't add system packages for it.

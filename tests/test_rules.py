@@ -16,8 +16,10 @@ from tcg_pricing_tool.pricing import (
     PricingSettings,
     Reason,
     Size,
+    default_size,
     price_row,
     price_rows,
+    row_sizes,
     summarize,
 )
 from tests.exports import HEADER, make_loaded_row
@@ -305,3 +307,40 @@ def test_unchanged_compares_numerically() -> None:
     summary = summarize(make_load([row]), price_rows([row], DEFAULTS), DEFAULTS)
 
     assert summary.changed == 0
+
+
+@pytest.mark.parametrize(
+    ("condition", "expected"),
+    [
+        ("Unopened", Size.MEDIUM),
+        (" Unopened ", Size.MEDIUM),
+        ("unopened", Size.SMALL),
+        ("Near Mint", Size.SMALL),
+        ("", Size.SMALL),
+    ],
+)
+def test_default_size(condition: str, expected: Size) -> None:
+    assert default_size(make_loaded_row(Condition=condition)) is expected
+
+
+def test_row_sizes_saved_wins() -> None:
+    sealed = make_loaded_row(TCGplayer_Id="1", Condition="Unopened")
+    sealed_kept_small = make_loaded_row(TCGplayer_Id="2", Condition="Unopened")
+    single = make_loaded_row(TCGplayer_Id="3", Condition="Near Mint")
+    saved = {"2": Size.SMALL, "3": Size.LARGE}
+
+    assert row_sizes([sealed, sealed_kept_small, single], saved) == {
+        "1": Size.MEDIUM,
+        "2": Size.SMALL,
+        "3": Size.LARGE,
+    }
+
+
+def test_unopened_priced_as_medium() -> None:
+    row = make_loaded_row(Condition="Unopened", TCG_Low_Price="40.00")
+
+    sizes = row_sizes([row], {})
+    (result,) = price_rows([row], DEFAULTS, sizes)
+
+    assert result.price == D("30.01")
+    assert result.reason is Reason.SHIPPING
