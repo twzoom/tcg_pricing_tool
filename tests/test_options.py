@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -21,12 +22,19 @@ from tcg_pricing_tool.options import (
     line_matches,
     parse_money,
     update_money,
+    visible_rows,
 )
-from tcg_pricing_tool.pricing import load_exports
+from tcg_pricing_tool.pricing import (
+    PricingSettings,
+    load_exports,
+    price_rows,
+    read_export,
+    save_repriced,
+)
 from tests.exports import make_row, write_csv
 
 if TYPE_CHECKING:
-    from tcg_pricing_tool.pricing import Row
+    from tcg_pricing_tool.pricing import Priced, Row
 
 LABEL = "Minimum price"
 
@@ -192,3 +200,46 @@ def test_options_has_no_gui_imports() -> None:
 
     assert not imported & {"tkinter", "tkinterdnd2"}
     assert "gui" not in imported
+
+
+def _priced(tmp_path: Path) -> tuple[Path, list[Priced], int]:
+    lines = [FNB, "Magic", FNB, "Pokemon"]
+    lows = ["0.99", "5.00", "2.50", "1.00"]
+    rows = [
+        make_row(
+            TCGplayer_Id=str(2000 + n),
+            Product_Line=line,
+            TCG_Low_Price=low,
+            TCG_Marketplace_Price=low if n == 2 else "9.00",
+        )
+        for n, (line, low) in enumerate(zip(lines, lows, strict=True))
+    ]
+    path = write_csv(tmp_path / "a.csv", rows)
+    load = load_exports([path])
+    return path, list(price_rows(load.rows, PricingSettings())), len(load.rows)
+
+
+def test_visible_rows_filter_and_changed_only(tmp_path: Path) -> None:
+    _, priced, _ = _priced(tmp_path)
+
+    def ids(choice: LineFilter, *, changed_only: bool) -> list[str]:
+        shown = visible_rows(priced, choice, changed_only=changed_only)
+        return [item.row.tcgplayer_id for item in shown]
+
+    assert ids(LineFilter.ALL, changed_only=False) == ["2000", "2001", "2002", "2003"]
+    assert ids(LineFilter.FLESH_AND_BLOOD, changed_only=False) == ["2000", "2002"]
+    assert ids(LineFilter.OTHER, changed_only=False) == ["2003"]
+    assert ids(LineFilter.ALL, changed_only=True) == ["2000", "2001", "2003"]
+    assert ids(LineFilter.FLESH_AND_BLOOD, changed_only=True) == ["2000"]
+
+
+def test_save_holds_every_row_whatever_is_shown(tmp_path: Path) -> None:
+    path, priced, total = _priced(tmp_path)
+    shown = visible_rows(priced, LineFilter.MAGIC, changed_only=True)
+
+    saved = save_repriced(
+        path, load_exports([path]).columns, priced, date(2026, 12, 20)
+    )
+
+    assert len(shown) == 1
+    assert len(read_export(saved).rows) == total

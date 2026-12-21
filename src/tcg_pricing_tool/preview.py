@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from tcg_pricing_tool import pricing
+from tcg_pricing_tool import options, pricing
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -36,6 +36,14 @@ COLUMNS = (
     Column("direct_low", "Direct Low", numeric=True),
     Column("low_with_shipping", "Low With Shipping", numeric=True),
     Column("current", "Current price", numeric=True),
+)
+
+PRICED_COLUMNS = (
+    Column("new", "New price", numeric=True),
+    Column("change", "Change", numeric=True),
+    Column("reason", "Reason", numeric=False),
+    Column("size", "Size", numeric=False),
+    Column("flags", "Flags", numeric=False),
 )
 
 _PRICE_COLUMN = {
@@ -77,6 +85,18 @@ def cell(row: pricing.Row, key: str) -> str:
 def row_values(row: pricing.Row) -> tuple[str, ...]:
     """Return a row's cells in `COLUMNS` order."""
     return tuple(cell(row, column.key) for column in COLUMNS)
+
+
+def priced_values(item: pricing.Priced) -> tuple[str, ...]:
+    """Return a priced row's cells in `COLUMNS` then `PRICED_COLUMNS` order."""
+    return (
+        *row_values(item.row),
+        format_price(item.price),
+        options.format_change(item.row.price(pricing.MARKETPLACE), item.price),
+        item.reason.value,
+        item.size.value,
+        ", ".join(flag.value for flag in item.flags),
+    )
 
 
 def filter_rows(
@@ -130,8 +150,11 @@ def _count(number: int, singular: str, plural: str | None = None) -> str:
     return f"{number:,} {singular if number == 1 else plural or singular + 's'}"
 
 
-def summary_text(result: pricing.LoadResult) -> str:
-    """Return the one-line summary of a load."""
+def summary_text(
+    result: pricing.LoadResult,
+    totals: pricing.Summary | None = None,
+) -> str:
+    """Return the one-line summary of a load, with the repricing totals if given."""
     parts = [
         f"{len(result.rows):,} in stock",
         f"{_count(result.dropped, 'sold-out row')} dropped",
@@ -142,4 +165,14 @@ def summary_text(result: pricing.LoadResult) -> str:
     if result.conflicts:
         conflicts = _count(len(result.conflicts), "conflicting duplicate")
         parts.append(f"{conflicts} (first file's row kept)")
+    if totals:
+        parts.append(
+            f"{totals.changed:,} changed ({totals.down:,} down, {totals.up:,} up)",
+        )
+        parts.append(f"{totals.at_minimum:,} at the minimum")
+        parts.append(f"{totals.flagged:,} flagged")
+        parts.append(
+            f"listed value {format_price(totals.value_before)}"
+            f" to {format_price(totals.value_after)}",
+        )
     return " · ".join(parts)

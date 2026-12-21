@@ -209,3 +209,35 @@ def test_preview_has_no_gui_imports() -> None:
 
     assert not imported & {"tkinter", "tkinterdnd2"}
     assert "gui" not in imported
+
+
+def test_priced_values_and_summary_text(tmp_path: Path) -> None:
+    path = write_csv(
+        tmp_path / "a.csv",
+        [
+            make_row(
+                TCGplayer_Id="1", TCG_Low_Price="0.99", TCG_Marketplace_Price="1.10"
+            ),
+            make_row(
+                TCGplayer_Id="2", TCG_Low_Price="0.99", TCG_Marketplace_Price="0.99"
+            ),
+        ],
+    )
+    load = pricing.load_exports([path])
+    settings = pricing.PricingSettings()
+    priced = pricing.price_rows(load.rows, settings)
+
+    moved, kept = (preview.priced_values(item) for item in priced)
+
+    assert moved[len(preview.COLUMNS) :] == (
+        "$0.99",
+        "-$0.11 (-10.0%)",
+        "TCG Low",
+        "Small",
+        "",
+    )
+    assert kept[len(preview.COLUMNS) + 1] == ""
+    assert preview.summary_text(load, pricing.summarize(load, priced, settings)) == (
+        "2 in stock · 0 sold-out rows dropped · 1 changed (1 down, 0 up)"
+        " · 0 at the minimum · 0 flagged · listed value $6.27 to $5.94"
+    )

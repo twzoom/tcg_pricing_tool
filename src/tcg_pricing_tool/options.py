@@ -10,12 +10,19 @@ from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from tcg_pricing_tool.pricing import PRODUCT_LINE
+from tcg_pricing_tool.pricing import MARKETPLACE, PRODUCT_LINE, Size
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from tcg_pricing_tool.pricing import Row
+    from tcg_pricing_tool.pricing import Priced, Row
+
+MINIMUM_LABEL = "Minimum price"
+RATE_LABELS = {
+    Size.MEDIUM: "Medium rate",
+    Size.LARGE: "Large rate",
+    Size.EXTRA_LARGE: "Extra Large rate",
+}
 
 _AMOUNT = re.compile(r"\d+(\.\d{0,2})?|\.\d{1,2}", re.ASCII)
 _NEGATIVE = re.compile(r"-\s*(\d+(\.\d*)?|\.\d+)", re.ASCII)
@@ -115,3 +122,24 @@ def format_change(current: Decimal | None, new: Decimal) -> str:
         )
         text += f" ({sign}{percent}%)"
     return text
+
+
+def visible_rows(
+    priced: Iterable[Priced],
+    choice: LineFilter,
+    *,
+    changed_only: bool,
+) -> tuple[Priced, ...]:
+    """Narrow the preview by product line and, optionally, to moved prices.
+
+    This only narrows what is shown; Save writes every priced row.
+    """
+    return tuple(
+        item
+        for item in priced
+        if line_matches(item.row.values.get(PRODUCT_LINE, ""), choice)
+        and (
+            not changed_only
+            or change_direction(item.row.price(MARKETPLACE), item.price) is not None
+        )
+    )
