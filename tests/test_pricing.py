@@ -6,6 +6,7 @@ import ast
 import zipfile
 from decimal import Decimal
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from openpyxl import load_workbook
@@ -13,6 +14,9 @@ from openpyxl import load_workbook
 from tcg_pricing_tool import pricing
 from tcg_pricing_tool.pricing import LoadError, load_exports, read_export
 from tests.exports import HEADER, make_row, write_csv, write_xlsx
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 @pytest.mark.parametrize("bom", [False, True])
@@ -84,6 +88,7 @@ def test_missing_column_names_file_and_column(tmp_path: Path) -> None:
     ("column", "value"),
     [
         ("TCG_Low_Price", "abc"),
+        ("TCG_Low_Price", "1_000"),
         ("TCG_Market_Price", "NaN"),
         ("TCG_Marketplace_Price", "-1.00"),
         ("Total_Quantity", "many"),
@@ -109,24 +114,111 @@ def test_bad_number_names_file_and_row(
     assert column.replace("_", " ") in message
 
 
-def test_load_errors_name_the_file(tmp_path: Path) -> None:
-    blank_id = write_csv(tmp_path / "blank_id.csv", [make_row(TCGplayer_Id="")])
-    extra = tmp_path / "extra.csv"
-    extra.write_text(
-        ",".join(HEADER) + "\r\n" + ",".join(["1"] * (len(HEADER) + 1)) + "\r\n",
-        encoding="utf-8",
-    )
-    suffix = tmp_path / "notes.txt"
-    suffix.write_text("hello", encoding="utf-8")
-    latin = tmp_path / "latin.csv"
-    latin.write_bytes(b"\xff\xfe\x00bad")
-    empty = tmp_path / "empty.csv"
-    empty.write_text("", encoding="utf-8")
+def _raw_csv(tmp_path: Path, name: str, text: str) -> Path:
+    path = tmp_path / name
+    path.write_bytes(text.encode())
+    return path
 
-    for path in (blank_id, extra, suffix, latin, empty):
-        with pytest.raises(LoadError) as error:
-            read_export(path)
-        assert path.name in str(error.value)
+
+def _file_with_blank_id(tmp_path: Path) -> Path:
+    return write_csv(tmp_path / "f.csv", [make_row(TCGplayer_Id="")])
+
+
+def _file_with_extra_fields(tmp_path: Path) -> Path:
+    text = ",".join(HEADER) + "\r\n" + ",".join(["1"] * (len(HEADER) + 1)) + "\r\n"
+    return _raw_csv(tmp_path, "f.csv", text)
+
+
+def _file_with_text_suffix(tmp_path: Path) -> Path:
+    return _raw_csv(tmp_path, "f.txt", "hello")
+
+
+def _file_not_utf8(tmp_path: Path) -> Path:
+    path = tmp_path / "f.csv"
+    path.write_bytes(b"\xff\xfe\x00bad")
+    return path
+
+
+def _file_empty(tmp_path: Path) -> Path:
+    return _raw_csv(tmp_path, "f.csv", "")
+
+
+def _file_with_duplicate_header(tmp_path: Path) -> Path:
+    return write_csv(tmp_path / "f.csv", [make_row()], header=(*HEADER, HEADER[0]))
+
+
+def _file_with_blank_column_name(tmp_path: Path) -> Path:
+    header = (*HEADER[:3], "", *HEADER[3:])
+    return write_csv(tmp_path / "f.csv", [make_row()], header=header)
+
+
+@pytest.mark.parametrize(
+    ("make_file", "fragment"),
+    [
+        (_file_with_blank_id, "'TCGplayer Id' is blank"),
+        (_file_with_extra_fields, "more fields"),
+        (_file_with_text_suffix, "unsupported file type"),
+        (_file_not_utf8, "not UTF-8"),
+        (_file_empty, "empty"),
+        (_file_with_duplicate_header, "more than once"),
+        (_file_with_blank_column_name, "blank column name"),
+    ],
+)
+def test_load_errors_name_the_file(
+    tmp_path: Path,
+    make_file: Callable[[Path], Path],
+    fragment: str,
+) -> None:
+    path = make_file(tmp_path)
+
+    with pytest.raises(LoadError) as error:
+        read_export(path)
+
+    assert path.name in str(error.value)
+    assert fragment in str(error.value)
+
+
+def test_header_only_file_has_no_rows(tmp_path: Path) -> None:
+    path = write_csv(tmp_path / "a.csv", [])
+
+    assert read_export(path).rows == ()
+
+
+def test_trailing_blank_header_cells_dropped(tmp_path: Path) -> None:
+    csv_path = write_csv(tmp_path / "a.csv", [make_row()], header=(*HEADER, "", ""))
+    xlsx_path = write_xlsx(tmp_path / "a.xlsx", [make_row()], header=(*HEADER, ""))
+
+    assert read_export(csv_path).columns == HEADER
+    assert read_export(xlsx_path).columns == HEADER
+
+
+def test_id_with_spaces_is_one_row(tmp_path: Path) -> None:
+    paths = _two(tmp_path, [make_row()], [make_row(TCGplayer_Id=" 1001")])
+
+    result = load_exports(paths)
+
+    assert len(result.rows) == 1
+    assert result.duplicates == 1
+
+
+def test_blank_add_quantity_equals_zero(tmp_path: Path) -> None:
+    paths = _two(tmp_path, [make_row()], [make_row(Add_to_Quantity="")])
+
+    result = load_exports(paths)
+
+    assert result.duplicates == 1
+    assert result.conflicts == ()
+
+
+def test_report_uses_singular_for_one(tmp_path: Path) -> None:
+    paths = _two(
+        tmp_path, [make_row(Total_Quantity="0")], [make_row(Total_Quantity="0")]
+    )
+
+    lines = load_exports(paths).report()
+
+    assert lines[0] == "Dropped 1 sold-out row (Total Quantity 0)."
+    assert lines[1] == "Removed 1 identical duplicate row."
 
 
 def test_blank_rows_skipped_and_short_rows_padded(tmp_path: Path) -> None:
@@ -169,6 +261,7 @@ def test_read_xlsx_first_sheet_only(tmp_path: Path) -> None:
     workbook = load_workbook(path)
     other = workbook.create_sheet("Other")
     other.append(["junk"])
+    workbook.active = other
     workbook.save(path)
 
     export = read_export(path)
@@ -183,7 +276,11 @@ def test_bad_xlsx_names_file(tmp_path: Path) -> None:
     with zipfile.ZipFile(empty_zip, "w") as archive:
         archive.writestr("hello.txt", "hi")
 
-    for bad in (path, empty_zip):
+    bad_xml = tmp_path / "xml.xlsx"
+    with zipfile.ZipFile(bad_xml, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<<<not xml")
+
+    for bad in (path, empty_zip, bad_xml):
         with pytest.raises(LoadError) as error:
             read_export(bad)
         assert bad.name in str(error.value)

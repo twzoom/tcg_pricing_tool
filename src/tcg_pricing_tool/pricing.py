@@ -10,6 +10,7 @@ import zipfile
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
+from xml.etree.ElementTree import ParseError
 
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
@@ -67,7 +68,7 @@ class Row:
     @property
     def tcgplayer_id(self) -> str:
         """The row's key."""
-        return self.values[ID]
+        return self.values[ID].strip()
 
     def price(self, column: str) -> Decimal | None:
         """Return a price column, `None` when blank or absent."""
@@ -88,7 +89,7 @@ def _parse_price(text: str, where: str, column: str) -> Decimal | None:
     if not text:
         return None
     try:
-        value = Decimal(text)
+        value = None if "_" in text else Decimal(text)
     except InvalidOperation:
         value = None
     if value is None or not value.is_finite() or value < 0:
@@ -186,14 +187,28 @@ def _cell_text(value: object) -> str:
 
 
 def _read_xlsx(path: Path) -> Export:
-    workbook = load_workbook(path, read_only=True, data_only=True)
     try:
-        records = [
-            [_cell_text(cell) for cell in row]
-            for row in workbook.worksheets[0].iter_rows(values_only=True)
-        ]
-    finally:
-        workbook.close()
+        workbook = load_workbook(path, read_only=True, data_only=True)
+        try:
+            if not workbook.worksheets:
+                msg = f"{path.name}: the workbook has no worksheet"
+                raise LoadError(msg)
+            records = [
+                [_cell_text(cell) for cell in row]
+                for row in workbook.worksheets[0].iter_rows(values_only=True)
+            ]
+        finally:
+            workbook.close()
+    except (
+        InvalidFileException,
+        zipfile.BadZipFile,
+        KeyError,
+        ParseError,
+        ValueError,
+        TypeError,
+    ) as error:
+        msg = f"{path.name}: cannot read the workbook ({error})"
+        raise LoadError(msg) from error
     if not records:
         msg = f"{path.name}: the first sheet is empty"
         raise LoadError(msg)
@@ -211,14 +226,7 @@ def read_export(path: Path) -> Export:
     except UnicodeDecodeError as error:
         msg = f"{path.name}: the file is not UTF-8 text"
         raise LoadError(msg) from error
-    except (
-        OSError,
-        csv.Error,
-        InvalidFileException,
-        zipfile.BadZipFile,
-        KeyError,
-        IndexError,
-    ) as error:
+    except (OSError, csv.Error) as error:
         msg = f"{path.name}: cannot read the file ({error})"
         raise LoadError(msg) from error
     msg = f"{path.name}: unsupported file type '{path.suffix}', use a CSV or xlsx file"
@@ -259,9 +267,11 @@ class LoadResult:
 
     def report(self) -> list[str]:
         """Return the lines to show the owner about the load."""
-        lines = [f"Dropped {self.dropped} sold-out rows (Total Quantity 0)."]
+        sold = "row" if self.dropped == 1 else "rows"
+        lines = [f"Dropped {self.dropped} sold-out {sold} (Total Quantity 0)."]
         if self.duplicates:
-            lines.append(f"Removed {self.duplicates} identical duplicate rows.")
+            dup = "row" if self.duplicates == 1 else "rows"
+            lines.append(f"Removed {self.duplicates} identical duplicate {dup}.")
         lines.extend(
             f"TCGplayer Id {c.tcgplayer_id}: {c.other.name} row {c.other_row} "
             f"differs from {c.kept.name} row {c.kept_row}; kept {c.kept.name}"
@@ -270,11 +280,16 @@ class LoadResult:
         return lines
 
 
+def _add_quantity(row: Row) -> int:
+    text = row.values[ADD_QUANTITY].strip()
+    return int(text) if text else 0
+
+
 def _same_data(first: Row, other: Row) -> bool:
     return (
         first.prices == other.prices
         and first.total_quantity == other.total_quantity
-        and first.values[ADD_QUANTITY].strip() == other.values[ADD_QUANTITY].strip()
+        and _add_quantity(first) == _add_quantity(other)
     )
 
 
