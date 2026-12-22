@@ -31,6 +31,9 @@ Use independent reviewers when required by the workflow.
 - Run `py-check` while coding. CI runs the full suite and `ship` only what CI cannot. Add regression tests for fixes
   and tests for new behavior. Never bypass hooks.
 - Use uv for Python commands. Write commit messages to a file and use `git commit -F <file>`.
+- Never run bare `python`, `python3` or `pip`, heredocs and pipes included: a hook blocks the whole command. Use
+  `uv run --no-project --python ">=3.14" python -` for scripts, or `uv run python` when the project's packages are
+  needed.
 
 ## Gotchas
 
