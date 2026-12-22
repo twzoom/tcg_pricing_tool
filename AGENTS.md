@@ -9,7 +9,7 @@ to import back. The spec is `docs/spec.md`.
   drop; platformdirs for the settings folder.
 - `src/tcg_pricing_tool/pricing.py`: load, merge, rules, write. No GUI imports.
 - `src/tcg_pricing_tool/preview.py`: the preview table's columns, search, sort and summary text. No GUI imports.
-- `src/tcg_pricing_tool/gui.py`: the window, calling into `pricing.py` and `preview.py`.
+- `src/tcg_pricing_tool/gui.py`: the window, calling into `pricing.py`, `preview.py`, `options.py` and `settings.py`.
 - `src/tcg_pricing_tool/options.py`: option parsing, product line filter and change text for the window. No GUI imports.
 - `src/tcg_pricing_tool/settings.py`: `settings.json` load, check and save. No GUI imports.
 - `settings.json` in `platformdirs.user_config_dir("tcg_pricing_tool")`: price basis, minimum price, shipping rates,
@@ -17,7 +17,8 @@ to import back. The spec is `docs/spec.md`.
 - `tests/`: pytest on made-up rows in the export's layout and hand-made edge cases, never a copy of a real export.
 - Run it with `uv run tcg-pricer`; tests with `uv run pytest`; all checks with `py-check --full`.
 - CI (`.github/workflows/ci.yml`, one Ubuntu job on pull requests) runs the full suite; `merge.yml` merges
-  `merge:auto` PRs once it passes. No GUI tests in CI.
+  `merge:auto` PRs once it passes. No test opens a window: `tests/test_gui.py` only inspects the module, so it runs
+  in CI too.
 
 ## Workflow
 

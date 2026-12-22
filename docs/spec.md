@@ -208,7 +208,7 @@ Layout:
 
 - `src/tcg_pricing_tool/pricing.py`: load, merge, rules, write. No GUI imports.
 - `src/tcg_pricing_tool/preview.py`: the preview table's columns, search, sort and summary text. No GUI imports.
-- `src/tcg_pricing_tool/gui.py`: the window, calling into `pricing.py` and `preview.py`.
+- `src/tcg_pricing_tool/gui.py`: the window, calling into `pricing.py`, `preview.py`, `options.py` and `settings.py`.
 - `settings.json` in `platformdirs.user_config_dir("tcg_pricing_tool")`: price basis, minimum price, shipping rates,
   saved item sizes by TCGplayer Id.
 - `tests/`: pytest on made-up rows in the export's layout and hand-made edge cases, never a copy of a real export
