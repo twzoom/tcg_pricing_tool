@@ -1,3 +1,4 @@
+# py-flow version: 0.30.0
 # Per-project settings of the issue workflow (`pr-flow`, `py-check`).
 # Every key and section is optional. Paths are relative, with forward slashes; a path ending in "/" is a folder and
 # covers everything below it. Commands are lists of words; a word may hold only the placeholders named for its key
