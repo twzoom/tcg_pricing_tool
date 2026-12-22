@@ -209,6 +209,8 @@ Layout:
 - `src/tcg_pricing_tool/pricing.py`: load, merge, rules, write. No GUI imports.
 - `src/tcg_pricing_tool/preview.py`: the preview table's columns, search, sort and summary text. No GUI imports.
 - `src/tcg_pricing_tool/gui.py`: the window, calling into `pricing.py`, `preview.py`, `options.py` and `settings.py`.
+- `src/tcg_pricing_tool/options.py`: option parsing, product line filter and change text for the window. No GUI imports.
+- `src/tcg_pricing_tool/settings.py`: `settings.json` load, check and save. No GUI imports.
 - `settings.json` in `platformdirs.user_config_dir("tcg_pricing_tool")`: price basis, minimum price, shipping rates,
   saved item sizes by TCGplayer Id.
 - `tests/`: pytest on made-up rows in the export's layout and hand-made edge cases, never a copy of a real export
@@ -219,8 +221,8 @@ later.
 
 CI: the repository is public, so GitHub Actions is free. One Ubuntu job on pull requests only, with
 cancel-in-progress, stays around a minute a run (`.github/workflows/ci.yml`, from the py-flow template). A
-`merge.yml` merges `merge:auto` PRs once CI passes. Tests also run locally (`uv run pytest`, a few seconds). No GUI
-tests in CI.
+`merge.yml` merges `merge:auto` PRs once CI passes. Tests also run locally (`uv run pytest`, a few seconds). No test
+opens a window: `tests/test_gui.py` only inspects the module, so it runs in CI too.
 
 ## Open questions
 
