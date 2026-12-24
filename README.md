@@ -7,7 +7,7 @@ described in [docs/spec.md](docs/spec.md).
 ## Run it
 
 ```
-uv run tcg-pricer
+just run
 ```
 
 ## Reprice your listings

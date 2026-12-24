@@ -15,7 +15,7 @@ to import back. The spec is `docs/spec.md`.
 - `settings.json` in `platformdirs.user_config_dir("tcg_pricing_tool")`: price basis, minimum price, shipping rates,
   saved item sizes by TCGplayer Id.
 - `tests/`: pytest on made-up rows in the export's layout and hand-made edge cases, never a copy of a real export.
-- Run it with `uv run tcg-pricer`; tests with `uv run pytest`; all checks with `py-check --full`.
+- Run it with `just run`; tests with `uv run pytest`; all checks with `py-check --full`.
 - CI (`.github/workflows/ci.yml`, one Ubuntu job on pull requests) runs the full suite; `merge.yml` merges
   `merge:auto` PRs once it passes. No test opens a window: `tests/test_gui.py` only inspects the module, so it runs
   in CI too.
