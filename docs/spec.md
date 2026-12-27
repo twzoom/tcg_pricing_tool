@@ -6,8 +6,8 @@ issue audit folded in. This file is the spec that issues and agents work from; u
 ## Goal and scope
 
 A small desktop app that opens one or more TCGplayer pricing exports, sets each in-stock item’s price by the owner's
-rules, and saves a file he uploads back to TCGplayer. It runs locally with a plain window and a few options: no web
-page, no server, no TCGplayer login.
+rules, and saves a file that goes back to TCGplayer, by hand or with the tool's Download and Save and upload
+buttons. It runs locally with a plain window and a few options: no web page, no server.
 
 In scope:
 
@@ -16,9 +16,10 @@ In scope:
 - Add shipping to larger items (sealed product, decks, boxes)
 - Show a before/after preview and a summary before saving
 
-Out of scope for v1: talking to TCGplayer directly (no API, no scraping), last-sold prices (the export doesn’t carry
-them), quantity changes, and any upload step. He imports the file himself. Buttons that download the export and
-upload the import may come later.
+- Download the export and upload the import through his own browser (see Download and upload)
+
+Out of scope: an API or scraping of product pages, last-sold prices (the export doesn’t carry them), quantity
+changes, and pressing Move to Live.
 
 ## Input: the pricing export
 
@@ -151,12 +152,31 @@ TCGplayer’s help doesn’t say what happens to products left out of the file. 
 they are, which is what dropping sold-out rows relies on. The owner has decided to assume this (Dec 20, 2026) and
 will confirm it with a full test import once the tool is finished (see Open questions).
 
+## Download and upload
+
+Decision (Dec 27, 2026): the tool drives the browser, hidden, so nothing pops up. There is no seller API to use.
+
+- **Browser:** the installed Chrome, else Edge, driven by Playwright, with a profile folder of the tool's own. Chrome
+  doesn't allow this on his everyday profile.
+- **Sign-in:** when TCGplayer asks for one, a visible window opens and he signs in there himself. The window closes and
+  the work goes on hidden. The tool never reads, fills or saves his password; the profile folder keeps the sign-in
+  cookies, as any browser does.
+- **Download:** presses Export From Live, saves the file in his Downloads folder, never over an existing one, and
+  loads it in place of the files loaded before, whose older prices would win a merge.
+- **Save and upload:** saves the repriced file as Save does, then Import To Staged, Continue and Save Updates. When
+  TCGplayer's summary counts errors or duplicates, it stops before Save Updates. It never presses Move to Live.
+- **Show browser:** a checkbox, off by default, that does the same in view, for when something goes wrong.
+- **When the page differs:** the tool stops and names the button it missed and the ones it saw. It doesn't hide that
+  the browser is automated or solve captchas; if TCGplayer refuses it, the manual way still works.
+
+The button names come from TCGplayer's help, not from the signed-in page, so the first real run is a test.
+
 ## GUI design
 
 One window, top to bottom: files, options, preview, summary, save. Every option change re-runs the rules at once, so
 the preview is always current.
 
-1. **Files:** drop one or more CSV or Excel exports onto the window, or use Open; the loaded file names and row counts
+1. **Files:** drop one or more CSV or Excel exports onto the window, or use Open or Download; the loaded file names and row counts
    are listed, with a Clear button.
 2. **Options:** price basis (TCG Low by default, or market); minimum price (default $0.25); shipping rate per size
    (Medium $9.99, Large $14.90, Extra Large $24.99); product line filter (All, `Flesh & Blood TCG`, `Magic`, Other =
@@ -164,7 +184,7 @@ the preview is always current.
 3. **Preview table:** one row per in-stock item, sortable and searchable.
 4. **Summary bar:** counts and totals for the current settings.
 5. **Save:** writes the repriced CSV with every in-stock row, whatever the filter or "changed only" toggle shows,
-   and shows where it went. The filter only narrows the preview (owner's decision, Dec 19).
+   and shows where it went. Save and upload also sends it to Staged Inventory. The filter only narrows the preview (owner's decision, Dec 19).
 
 Preview columns:
 
@@ -189,7 +209,8 @@ Summary bar, using the Dec 17 export as the example: 552 in stock, 1,451 sold-ou
 ## Tech stack, packaging and CI
 
 A uv-based Python app with a Tkinter (ttk) window, the standard library for CSV, openpyxl only for Excel input,
-tkinterdnd2 for file drop, and platformdirs for the settings folder.
+tkinterdnd2 for file drop, platformdirs for the settings folder, and Playwright (about 43 MB on Windows) to drive the
+installed browser.
 
 | Toolkit | Install weight | Fit |
 | --- | --- | --- |
@@ -208,9 +229,12 @@ Layout:
 
 - `src/tcg_pricing_tool/pricing.py`: load, merge, rules, write. No GUI imports.
 - `src/tcg_pricing_tool/preview.py`: the preview table's columns, search, sort and summary text. No GUI imports.
-- `src/tcg_pricing_tool/gui.py`: the window, calling into `pricing.py`, `preview.py`, `options.py` and `settings.py`.
+- `src/tcg_pricing_tool/gui.py`: the window, calling into `pricing.py`, `preview.py`, `options.py`, `settings.py` and
+  `portal.py`.
 - `src/tcg_pricing_tool/options.py`: option parsing, product line filter and change text for the window. No GUI imports.
 - `src/tcg_pricing_tool/settings.py`: `settings.json` load, check and save. No GUI imports.
+- `src/tcg_pricing_tool/portal.py`: the Seller Portal download and upload through a browser. No GUI imports.
+- `browser-profile` in `platformdirs.user_data_dir("tcg_pricing_tool")`: the browser's own files, sign-in included.
 - `settings.json` in `platformdirs.user_config_dir("tcg_pricing_tool")`: price basis, minimum price, shipping rates,
   saved item sizes by TCGplayer Id.
 - `tests/`: pytest on made-up rows in the export's layout and hand-made edge cases, never a copy of a real export
@@ -222,10 +246,12 @@ later.
 CI: the repository is public, so GitHub Actions is free. One Ubuntu job on pull requests only, with
 cancel-in-progress, stays around a minute a run (`.github/workflows/ci.yml`, from the py-flow template). A
 `merge.yml` merges `merge:auto` PRs once CI passes. Tests also run locally (`uv run pytest`, a few seconds). No test
-opens a window: `tests/test_gui.py` only inspects the module, so it runs in CI too.
+opens a window: `tests/test_gui.py` only inspects the module, and `tests/test_portal.py` drives a hidden browser
+against a made-up portal on localhost, so both run in CI too.
 
 ## Open questions
 
+- [ ] Do Download and Save and upload work on the real signed-in page? Not tried yet: see the README's first run.
 - [x] Do products left out of the file keep their current listing? Decided Dec 20, 2026: the owner reports the
   import worked fine and asks to assume they do, so the tool keeps dropping sold-out rows. This is an assumption,
   not a verified result. The owner will do the full test by hand once the tool is finished, and reopen this
