@@ -1,7 +1,7 @@
 """The window: files, options, preview, summary and save.
 
 This module holds window code only; loading and the preview's logic live in
-`pricing.py` and `preview.py`.
+`pricing.py` and `preview.py`, and the browser work in `portal.py`.
 """
 
 from __future__ import annotations
@@ -15,10 +15,10 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 from typing import TYPE_CHECKING, Any
 
-from tcg_pricing_tool import options, preview, pricing, settings
+from tcg_pricing_tool import options, portal, preview, pricing, settings
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from decimal import Decimal
 
 TITLE = "TCG Pricing Tool"
@@ -43,6 +43,7 @@ UP_COLOR = "#d6f0d6"
 DOWN_COLOR = "#f6d6d6"
 NUMERIC_WIDTH = 100
 TEXT_WIDTH = 160
+POLL_MS = 100
 
 
 def _set_dpi_awareness() -> None:
@@ -81,6 +82,9 @@ class App:
         self.sort_key: str | None = None
         self.descending = False
         self.last_folder: str | None = None
+        self.portal = portal.Portal(portal.profile_folder())
+        self.busy = False
+        self.show_browser = tk.BooleanVar(value=False)
         self.search = tk.StringVar()
         self.summary = tk.StringVar(value=NO_FILES)
         self.status = tk.StringVar()
@@ -114,7 +118,14 @@ class App:
             sticky="ew",
             pady=(8, 0),
         )
-        bottom = ttk.Frame(frame)
+        self._build_bottom(frame)
+        if can_drop:
+            self._register_drop(root)
+        self.search.trace_add("write", lambda *_: self._refresh_preview())
+        self._announce(loaded)
+
+    def _build_bottom(self, parent: ttk.Frame) -> None:
+        bottom = ttk.Frame(parent)
         bottom.grid(row=4, column=0, sticky="ew", pady=(8, 0))
         bottom.columnconfigure(0, weight=1)
         ttk.Label(bottom, textvariable=self.status).grid(row=0, column=0, sticky="w")
@@ -125,10 +136,13 @@ class App:
             state=tk.DISABLED,
         )
         self.save_button.grid(row=0, column=1, sticky="e")
-        if can_drop:
-            self._register_drop(root)
-        self.search.trace_add("write", lambda *_: self._refresh_preview())
-        self._announce(loaded)
+        self.upload_button = ttk.Button(
+            bottom,
+            text="Save and upload",
+            command=self.upload,
+            state=tk.DISABLED,
+        )
+        self.upload_button.grid(row=0, column=2, sticky="e", padx=(6, 0))
 
     def _build_files(self, parent: ttk.Frame, *, can_drop: bool) -> None:
         box = ttk.LabelFrame(parent, text="Files", padding=6)
@@ -148,6 +162,17 @@ class App:
             padx=(0, 6),
         )
         ttk.Button(buttons, text="Clear", command=self.clear).pack(side=tk.LEFT)
+        self.download_button = ttk.Button(
+            buttons,
+            text="Download",
+            command=self.download,
+        )
+        self.download_button.pack(side=tk.LEFT, padx=(16, 6))
+        ttk.Checkbutton(
+            buttons,
+            text="Show browser",
+            variable=self.show_browser,
+        ).pack(side=tk.LEFT)
         self.files = ttk.Treeview(
             box,
             columns=[key for key, *_ in FILE_COLUMNS],
@@ -477,13 +502,109 @@ class App:
             self.priced = ()
             self.totals = None
             self.summary.set(NO_FILES)
-        self.save_button.configure(state=tk.NORMAL if self.result else tk.DISABLED)
+        self._refresh_buttons()
         self._refresh_preview(select=select)
 
-    def save(self) -> None:
-        """Write every in-stock row, whatever the preview shows."""
-        if not self.result:
+    def _refresh_buttons(self) -> None:
+        """Enable what can be pressed now; one browser job runs at a time."""
+        ready = bool(self.priced) and not self.busy
+        self.save_button.configure(state=tk.NORMAL if self.result else tk.DISABLED)
+        self.upload_button.configure(state=tk.NORMAL if ready else tk.DISABLED)
+        self.download_button.configure(state=tk.DISABLED if self.busy else tk.NORMAL)
+
+    def _in_background[T](
+        self,
+        title: str,
+        work: Callable[[Callable[[str], None]], T],
+        done: Callable[[T], None],
+        *,
+        note: str = "",
+    ) -> None:
+        """Run browser work on a thread, then `done` with its result here.
+
+        `note` follows the message when the work fails.
+        """
+        if self.busy:
             return
+        self.busy = True
+        self._refresh_buttons()
+        job = portal.Job(work)
+        shown = ""
+
+        def poll() -> None:
+            # Only a new step takes the status line: Save writes there meanwhile.
+            nonlocal shown
+            finished, step = job.finished, job.status
+            if step != shown:
+                shown = step
+                self.status.set(step)
+            if not finished:
+                self.root.after(POLL_MS, poll)
+                return
+            self.busy = False
+            if self.status.get() == shown:
+                self.status.set("")
+            self._refresh_buttons()
+            if job.error is not None:
+                messagebox.showerror(title, job.error + note, parent=self.root)
+            else:
+                done(job.result)
+
+        poll()
+
+    def download(self) -> None:
+        """Fetch the current export from TCGplayer and load it."""
+        show = self.show_browser.get()
+        self._in_background(
+            "Could not download the export",
+            lambda report: self.portal.download_export(
+                portal.downloads_folder(), show=show, report=report
+            ),
+            self._downloaded,
+        )
+
+    def _downloaded(self, path: Path) -> None:
+        """Replace the loaded files, whose older prices would win a merge."""
+        exports, errors = pricing.add_exports([], [path])
+        if errors:
+            messagebox.showerror(
+                "Could not load the download",
+                f"{errors[0]}\n\nThe file is {path}.",
+                parent=self.root,
+            )
+            return
+        self.exports = exports
+        self._reload()
+        self.status.set(f"Downloaded {path}")
+
+    def upload(self) -> None:
+        """Save the repriced file and send it to Staged Inventory."""
+        path = self.save()
+        if path is None:
+            return
+        count = len(self.priced)
+        show = self.show_browser.get()
+        self._in_background(
+            "Could not upload the file",
+            lambda report: self.portal.upload_import(path, show=show, report=report),
+            lambda summary: self._uploaded(count, summary),
+            note=f"\n\nThe repriced file is saved as {path}.",
+        )
+
+    def _uploaded(self, count: int, summary: str) -> None:
+        self.status.set(f"Sent {count:,} rows to Staged Inventory")
+        message = (
+            f"Sent {count:,} rows to Staged Inventory. Nothing is live yet: check "
+            "them on TCGplayer, then press Move to Live there."
+        )
+        if summary:
+            message += f"\n\nTCGplayer's summary:\n{summary}"
+        messagebox.showinfo("Uploaded", message, parent=self.root)
+
+    def save(self) -> Path | None:
+        """Write every in-stock row, whatever the preview shows; return the file."""
+        if not self.result:
+            return None
         self._commit_all_money()
         today = datetime.now().astimezone().date()
         try:
@@ -495,8 +616,9 @@ class App:
             )
         except pricing.SaveError as error:
             messagebox.showerror("Could not save", str(error), parent=self.root)
-            return
+            return None
         self.status.set(f"Saved {len(self.priced):,} rows to {path}")
+        return path
 
     def _sort_by(self, key: str) -> None:
         self.descending = self.sort_key == key and not self.descending
