@@ -163,8 +163,9 @@ Decision (Dec 27, 2026): the tool drives the browser, hidden, so nothing pops up
   cookies, as any browser does.
 - **Download:** presses Export From Live, saves the file in his Downloads folder, never over an existing one, and
   loads it in place of the files loaded before, whose older prices would win a merge.
-- **Save and upload:** saves the repriced file as Save does, then Import To Staged, Continue and Save Updates. When
-  TCGplayer's summary counts errors or duplicates, it stops before Save Updates. It never presses Move to Live.
+- **Save and upload:** saves the repriced file as Save does, then Import To Staged, Continue and Save Updates. It
+  stops before Save Updates when TCGplayer's summary mentions errors or duplicates, unless their count is clearly
+  zero. The summary's real wording is not known yet, so the tool shows it. It never presses Move to Live.
 - **Show browser:** a checkbox, off by default, that does the same in view, for when something goes wrong.
 - **When the page differs:** the tool stops and names the button it missed and the ones it saw. It doesn't hide that
   the browser is automated or solve captchas; if TCGplayer refuses it, the manual way still works.
@@ -176,15 +177,16 @@ The button names come from TCGplayer's help, not from the signed-in page, so the
 One window, top to bottom: files, options, preview, summary, save. Every option change re-runs the rules at once, so
 the preview is always current.
 
-1. **Files:** drop one or more CSV or Excel exports onto the window, or use Open or Download; the loaded file names and row counts
-   are listed, with a Clear button.
+1. **Files:** drop one or more CSV or Excel exports onto the window, or use Open or Download; the loaded file names
+   and row counts are listed, with a Clear button.
 2. **Options:** price basis (TCG Low by default, or market); minimum price (default $0.25); shipping rate per size
    (Medium $9.99, Large $14.90, Extra Large $24.99); product line filter (All, `Flesh & Blood TCG`, `Magic`, Other =
    every other Product Line value).
 3. **Preview table:** one row per in-stock item, sortable and searchable.
 4. **Summary bar:** counts and totals for the current settings.
-5. **Save:** writes the repriced CSV with every in-stock row, whatever the filter or "changed only" toggle shows,
-   and shows where it went. Save and upload also sends it to Staged Inventory. The filter only narrows the preview (owner's decision, Dec 19).
+5. **Save:** writes the repriced CSV with every in-stock row, whatever the filter or "changed only" toggle shows, and
+   shows where it went. Save and upload also sends it to Staged Inventory. The filter only narrows the preview
+   (owner's decision, Dec 19).
 
 Preview columns:
 

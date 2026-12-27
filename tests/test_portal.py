@@ -116,6 +116,56 @@ def test_upload_stops_on_problems(tmp_path: Path) -> None:
 
 
 @pytest.mark.usefixtures("browser")
+def test_upload_waits_for_a_late_summary(tmp_path: Path) -> None:
+    page = PRICING.replace("SUMMARY", "Checking your file").replace(
+        "step('pick', 'check');",
+        """step('pick', 'check'); get('save').disabled = true;
+        setTimeout(() => { get('save').disabled = false;
+          document.querySelector('#check p').innerText = '3 errors, 2 duplicates.';
+        }, 1500);""",
+    )
+    with (
+        FakePortal(pricing=page) as fake,
+        pytest.raises(portal.PortalError, match=r"Nothing was staged[\s\S]*3 errors"),
+    ):
+        _tool(fake, tmp_path).upload_import(_repriced(tmp_path))
+    assert fake.posts == ["/check"]
+
+
+@pytest.mark.usefixtures("browser")
+def test_other_dialogs_and_longer_names_do_not_matter(tmp_path: Path) -> None:
+    notice = '<div role="dialog">Cookies. <button>Continue Shopping</button></div>'
+    page = f'<div role="dialog">Errors: 3</div>{PRICING}{notice}'
+    with FakePortal(pricing=page, export=EXPORT) as fake:
+        tool = _tool(fake, tmp_path)
+        tool.download_export(tmp_path / "downloads")
+        tool.upload_import(_repriced(tmp_path))
+    assert fake.posts == ["/check", "/staged"]
+
+
+@pytest.mark.usefixtures("browser")
+def test_message_after_save_updates_says_to_check(tmp_path: Path) -> None:
+    page = PRICING.replace("step('check', 'end')", "alert('Your file was imported')")
+    with (
+        FakePortal(pricing=page) as fake,
+        pytest.raises(portal.PortalError, match=r"was imported.*Check Staged Inv"),
+    ):
+        _tool(fake, tmp_path).upload_import(_repriced(tmp_path))
+    assert fake.posts == ["/check", "/staged"]
+
+
+@pytest.mark.usefixtures("browser")
+def test_sign_in_page_without_password_field(tmp_path: Path) -> None:
+    login = """<button>Next</button><script>setTimeout(() => {
+    if (AUTO) fetch('/oauth/login', {method: 'POST', body: 'Password=x'})
+      .then(() => { location = '/admin/account/verify'; }); }, 300);</script>"""
+    with FakePortal(signed_in=False, export=EXPORT, login=login) as fake:
+        tool = _tool(fake, tmp_path)
+        tool.download_export(tmp_path / "downloads")
+        assert tool.launches == [False, True, False]
+
+
+@pytest.mark.usefixtures("browser")
 def test_upload_shows_message_box_text(tmp_path: Path) -> None:
     page = PRICING.replace("step('pick', 'check')", "alert('Wrong headers')")
     with (
@@ -240,6 +290,25 @@ def test_job_keeps_the_error(error: Exception, expected: str) -> None:
         ("Duplicates\n3", True),
         ("1,204 rows with errors", True),
         ("2 invalid prices", True),
+        ("552 updated without errors", False),
+        ("No errors or duplicates found", False),
+        ("0 errors 12 products updated", False),
+        ("0 rows with errors", False),
+        ("Total 552\nErrors 0\nDuplicates 0", False),
+        ("Errors (3)", True),
+        ("Duplicate SKUs: 3", True),
+        ("Error rows: 3", True),
+        ("Rows with errors - 3", True),
+        ("Errors = 3", True),
+        ("3 products could not be updated", True),
+        ("Errors\tTotal\n3\t552", True),
+        ("Errors 0 Duplicates 3", True),
+        ("3 errors 0 rows left", True),
+        ("0 errors and duplicates: 3", True),
+        ("10 errors", True),
+        ("Errors: 0.5%", True),
+        # No count can be tied to the word, so it stops.
+        ("Updated Errors Duplicates\n552 0 0", True),
     ],
 )
 def test_has_problems(summary: str, expected: bool) -> None:  # noqa: FBT001

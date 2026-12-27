@@ -517,24 +517,36 @@ class App:
         title: str,
         work: Callable[[Callable[[str], None]], T],
         done: Callable[[T], None],
+        *,
+        note: str = "",
     ) -> None:
-        """Run browser work on a thread, then `done` with its result here."""
+        """Run browser work on a thread, then `done` with its result here.
+
+        `note` follows the message when the work fails.
+        """
         if self.busy:
             return
         self.busy = True
         self._refresh_buttons()
         job = portal.Job(work)
+        shown = ""
 
         def poll() -> None:
-            if not job.finished:
-                self.status.set(job.status)
+            # Only a new step takes the status line: Save writes there meanwhile.
+            nonlocal shown
+            finished, step = job.finished, job.status
+            if step != shown:
+                shown = step
+                self.status.set(step)
+            if not finished:
                 self.root.after(POLL_MS, poll)
                 return
             self.busy = False
-            self.status.set("")
+            if self.status.get() == shown:
+                self.status.set("")
             self._refresh_buttons()
             if job.error is not None:
-                messagebox.showerror(title, job.error, parent=self.root)
+                messagebox.showerror(title, job.error + note, parent=self.root)
             else:
                 done(job.result)
 
@@ -576,6 +588,7 @@ class App:
             "Could not upload the file",
             lambda report: self.portal.upload_import(path, show=show, report=report),
             lambda summary: self._uploaded(count, summary),
+            note=f"\n\nThe repriced file is saved as {path}.",
         )
 
     def _uploaded(self, count: int, summary: str) -> None:

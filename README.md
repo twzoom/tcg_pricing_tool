@@ -14,8 +14,8 @@ just run
 
 1. **Export.** Press Download (see below), or in the TCGplayer Seller Portal go to Pricing > Export and download your
    pricing file.
-2. **Drop the file.** Skip this after Download. Drop the export (CSV or Excel) onto the tool's window, or use Open. You can load more than
-   one export.
+2. **Drop the file.** Skip this after Download. Drop the export (CSV or Excel) onto the tool's window, or use Open.
+   You can load more than one export.
 3. **Check the preview.** Set the price basis, minimum price, shipping rates and product line filter if you want
    to change them; the preview updates at once. Look at the Change column and at flagged rows (under half of
    market, shipping above base price, no price data, conflicting duplicate). Set a row's Size in the preview if
@@ -23,7 +23,8 @@ just run
 4. **Save.** Press Save. The tool writes a CSV next to the export, named like `<export>_repriced_YYYY-MM-DD.csv`,
    and never overwrites an existing file. It holds every in-stock row, whatever the filter shows. Sold-out rows are
    left out.
-5. **Import.** Press Save and upload instead of Save, or in the Seller Portal go to Pricing > Import and upload the saved file.
+5. **Import.** Press Save and upload instead of Save, or in the Seller Portal go to Pricing > Import and upload the
+   saved file.
 6. **Review Staged Inventory.** The import lands in Staged Inventory first and nothing goes live yet. Check that
    the new prices are what you expect.
 7. **Move to Live.** Press Move to Live to publish the new prices.
@@ -36,8 +37,9 @@ window opens for you to sign in. Tick Remember Me there to be asked less often. 
 - The tool never sees or saves your password. The sign-in itself is kept in the tool's own browser profile, on Windows
   `%LOCALAPPDATA%\tcg_pricing_tool\tcg_pricing_tool\browser-profile`. Delete that folder to sign out.
 - Download saves the export in your Downloads folder and replaces the files loaded in the tool.
-- Save and upload stops before anything is staged when TCGplayer reports errors or duplicates. It never presses Move
-  to Live.
+- Save and upload stops before anything is staged when TCGplayer's summary mentions errors or duplicates, unless it
+  clearly says there are none. TCGplayer's exact wording isn't known yet, so it may stop on a good file and shows you
+  the text. It never presses Move to Live.
 - The buttons have not been tried on the real signed-in page yet. For the first run, tick Show browser, press
   Download and watch; then load a small file with two or three rows and press Save and upload. If a button isn't
   found, the message lists the ones the tool saw.

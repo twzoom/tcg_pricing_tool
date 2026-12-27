@@ -52,6 +52,7 @@ class FakePortal:
     signs_in: bool = False
     summary: str = "2 products will be updated. 0 errors, 0 duplicates."
     pricing: str = PRICING
+    login: str | None = None
     export: bytes = b""
     export_name: str = "pricing.csv"
     checked: list[bytes] = field(default_factory=list)
@@ -82,9 +83,20 @@ class FakePortal:
                     "Cookie", ""
                 )
                 if self.path.startswith("/oauth/login"):
-                    self._send(200, LOGIN + (AUTO if portal.signs_in else ""))
+                    if portal.login is None:
+                        self._send(200, LOGIN + (AUTO if portal.signs_in else ""))
+                    else:
+                        auto = str(portal.signs_in).lower()
+                        self._send(200, portal.login.replace("AUTO", auto))
                 elif not signed_in:
                     self._send(302, "", Location="/oauth/login?returnUrl=/admin")
+                elif self.path == "/admin/account/verify":
+                    # A question after the sign-in: not the portal yet.
+                    self._send(
+                        200,
+                        "<script>setTimeout(() => {"
+                        " location = '/admin/pricing'; }, 600)</script>",
+                    )
                 elif self.path == "/admin/pricing/export":
                     name = f'attachment; filename="{portal.export_name}"'
                     self._send(

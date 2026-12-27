@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 APP_NAME = "tcg_pricing_tool"
 BASE_URL = "https://store.tcgplayer.com"
 PRICING_PATH = "/admin/pricing"
-SIGN_IN_PATHS = ("/admin/account/logon", "/oauth/login")
+ACCOUNT_PATH = "/admin/account/"
 CHANNELS = ("chrome", "msedge")
 
 EXPORT = "Export From Live"
@@ -47,17 +47,33 @@ SAVE_UPDATES = "Save Updates"
 VIEW_STAGED = "View Staged Inventory"
 
 SHOW_HINT = 'Tick "Show browser" and try again to watch what happens.'
+CHECK_STAGED = "Check Staged Inventory before you try again."
 _POLL_MS = 200
-_SETTLE_MS = 500
+# The import summary must read the same this many times in a row to count as final.
+_STEADY_READS = 5
+_SIGN_IN_SETTLE_S = 2
+_CLICK_NOW_MS = 1000
 _BUTTONS = "button, input[type=button], input[type=submit], a.btn, [role=button]"
 _DIALOGS = "[role=dialog], dialog, .modal"
 _VIEWPORT: ViewportSize = {"width": 1600, "height": 1000}
 _MAX_BUTTONS = 15
 _MAX_TEXT = 600
-_TROUBLE = r"(?:errors?|duplicates?|invalid|failed)\b"
-_PROBLEM = re.compile(
-    rf"\b[1-9][\d,]*\s+(?:[a-z]+\s+){{0,2}}{_TROUBLE}(?!\s*:)"
-    rf"|\b{_TROUBLE}[\s:]*[1-9]",
+_TROUBLE = (
+    r"\b(?:errors?|duplicates?|invalid|fail(?:ed|ures?)?|rejected|skipped|missing"
+    r"|could not|couldn't|cannot|can't|unable|not (?:found|valid|updated|imported))\b"
+)
+# "Errors: 0", "Duplicate SKUs (0)", and "Errors 0" where no other count is in front.
+_ZERO_AFTER = re.compile(
+    rf"{_TROUBLE}(?:[ \t]+[a-z]+){{0,2}}\s*[:(=]\s*0\b(?![.,]\d)"
+    rf"|(?P<count>[1-9][\d,]*[ \t]+(?:[a-z]+[ \t]+){{0,2}})?"
+    rf"{_TROUBLE}\s+0\b(?![.,]\d)",
+    re.IGNORECASE,
+)
+# "0 errors", "no rows failed", "without errors or duplicates".
+_ZERO_BEFORE = re.compile(
+    rf"(?<![\d.,])\b(?:0|no|zero|without(?:[ \t]+any)?)[ \t]+"
+    rf"(?:[a-z]+[ \t]+(?:with[ \t]+)?)?{_TROUBLE}"
+    rf"(?:[ \t]*(?:,|or|and|&)[ \t]*{_TROUBLE})*(?![ \t]*[:(=]\s*[1-9])",
     re.IGNORECASE,
 )
 
@@ -128,8 +144,15 @@ def downloads_folder() -> Path:
 
 
 def has_problems(summary: str) -> bool:
-    """Whether an import summary counts at least one error or duplicate."""
-    return bool(_PROBLEM.search(summary))
+    """Whether an import summary may report errors or duplicates.
+
+    TCGplayer's wording is not known, so any mention counts as a problem unless
+    its count is clearly zero.
+    """
+    text = _ZERO_AFTER.sub(
+        lambda found: found.group() if found["count"] else " ; ", summary
+    )
+    return bool(re.search(_TROUBLE, _ZERO_BEFORE.sub(" ; ", text), re.IGNORECASE))
 
 
 def _reserve(folder: Path, name: str) -> Path:
@@ -148,27 +171,38 @@ def _reserve(folder: Path, name: str) -> Path:
             return path
 
 
-def _button(scope: Page | Locator, label: str) -> Locator:
-    name = re.compile(re.escape(label), re.IGNORECASE)
+def _button(scope: Page | Locator, label: str, *, exact: bool = False) -> Locator:
+    text = re.escape(label)
+    name = re.compile(rf"^\s*{text}\s*$" if exact else text, re.IGNORECASE)
     either = scope.get_by_role("button", name=name).or_(
         scope.get_by_role("link", name=name)
     )
     return either.filter(visible=True).first
 
 
-def _dialog(page: Page) -> Locator | None:
-    dialogs = page.locator(_DIALOGS).filter(visible=True)
+def _import_dialog(page: Page) -> Locator | None:
+    """Return the import's own dialog, not a cookie notice or the like."""
+    # Whole names, or "Continue Shopping" would make a notice the import's dialog.
+    names = re.compile(
+        rf"^\s*(?:{CONTINUE}|{SAVE_UPDATES}|.*{VIEW_STAGED})\s*$", re.IGNORECASE
+    )
+    step = (
+        page.locator("input[type=file]")
+        .or_(page.get_by_role("button", name=names))
+        .or_(page.get_by_role("link", name=names))
+    )
+    dialogs = page.locator(_DIALOGS).filter(visible=True).filter(has=step)
     return dialogs.last if dialogs.count() else None
 
 
 def _scope(page: Page) -> Page | Locator:
-    """Return the open dialog, or the page when none is open."""
-    return _dialog(page) or page
+    """Return the import dialog, or the page when the import has none."""
+    return _import_dialog(page) or page
 
 
-def _dialog_text(page: Page) -> str:
-    dialog = _dialog(page)
-    return dialog.inner_text().strip() if dialog else ""
+def _import_text(page: Page) -> str:
+    dialog = _import_dialog(page) or page.locator("body")
+    return dialog.inner_text().strip()
 
 
 def _buttons_seen(page: Page) -> str:
@@ -304,12 +338,17 @@ class Portal:
         except BrowserError:
             return
 
-    def _path(self, page: Page) -> str | None:
-        """Return the path of a page on TCGplayer's store site, else `None`."""
+    def _path(self, page: Page) -> str:
+        """Return the path of a page on TCGplayer's store site, else nothing."""
         url, base = urlsplit(page.url), urlsplit(self.base_url)
         if (url.scheme, url.netloc) != (base.scheme, base.netloc):
-            return None
+            return ""
         return url.path.lower()
+
+    def _in_portal(self, page: Page) -> bool:
+        """Whether the page is past the sign-in and its follow-up questions."""
+        path = self._path(page)
+        return path.startswith("/admin") and not path.startswith(ACCOUNT_PATH)
 
     def _open(self, context: BrowserContext, label: str) -> bool:
         """Go to the pricing page; return whether the owner is signed in."""
@@ -317,23 +356,34 @@ class Portal:
         page.goto(self.base_url + PRICING_PATH, wait_until="domcontentloaded")
         wanted = _button(page, label)
         password = page.locator("input[type=password]").filter(visible=True).first
-        try:
-            wanted.or_(password).first.wait_for()
-        except BrowserTimeout as error:
-            raise _missing(page, label) from error
-        return (self._path(page) or "").startswith(PRICING_PATH) and wanted.is_visible()
+        start = time.monotonic()
+        outside_since: float | None = None
+        while time.monotonic() < start + self.timeouts.page:
+            if self._in_portal(page):
+                outside_since = None
+                if wanted.is_visible():
+                    return True
+            else:
+                # A sign-in still valid may only pass through here.
+                outside_since = outside_since or time.monotonic()
+                waited = time.monotonic() - outside_since
+                if password.is_visible() or waited > _SIGN_IN_SETTLE_S:
+                    return False
+            page.wait_for_timeout(_POLL_MS)
+        if self._in_portal(page):
+            raise _missing(page, label)
+        return False
 
     def _sign_in(self, context: BrowserContext, report: Callable[[str], None]) -> None:
         """Wait while the owner signs in by hand in the visible window."""
         report("Sign in to TCGplayer in the browser window; it closes by itself.")
         try:
             page = context.pages[0] if context.pages else context.new_page()
-            if (self._path(page) or "") not in SIGN_IN_PATHS:
+            if page.url == "about:blank":
                 page.goto(self.base_url + PRICING_PATH, wait_until="domcontentloaded")
             deadline = time.monotonic() + self.timeouts.sign_in
             while time.monotonic() < deadline:
-                path = self._path(page) or ""
-                if path.startswith("/admin") and path not in SIGN_IN_PATHS:
+                if self._in_portal(page):
                     self._cookies = context.cookies(self.base_url)
                     return
                 page.wait_for_timeout(_POLL_MS)
@@ -343,14 +393,21 @@ class Portal:
         msg = "Nobody signed in to TCGplayer in time. Try again when you are ready."
         raise PortalError(msg)
 
-    def _press(self, page: Page, label: str) -> None:
-        if not (self._path(page) or "").startswith("/admin"):
+    def _press(self, page: Page, label: str, scope: Page | Locator) -> None:
+        if not self._in_portal(page):
             msg = f"The browser left the Seller Portal before '{label}'. {SHOW_HINT}"
             raise PortalError(msg)
+        button = _button(scope, label)
         try:
-            _button(_scope(page), label).click()
+            button.wait_for()
         except BrowserTimeout as error:
             raise _missing(page, label) from error
+        exact = _button(scope, label, exact=True)
+        try:
+            (exact if exact.count() else button).click()
+        except BrowserTimeout as error:
+            msg = f"'{label}' on TCGplayer's page could not be pressed. {SHOW_HINT}"
+            raise PortalError(msg) from error
 
     def _wait(self, page: Page, ready: Callable[[], bool], messages: list[str]) -> bool:
         """Poll until `ready`, a message box from the page, or the time limit."""
@@ -369,7 +426,7 @@ class Portal:
         messages = _watch_messages(page)
         page.on("download", downloads.append)
         page.context.on("page", lambda tab: tab.on("download", downloads.append))
-        self._press(page, EXPORT)
+        self._press(page, EXPORT, page)
         if not self._wait(page, lambda: bool(downloads), messages):
             msg = (
                 f"TCGplayer sent no file after '{EXPORT}'. "
@@ -391,24 +448,48 @@ class Portal:
 
     def _upload(self, page: Page, path: Path) -> str:
         messages = _watch_messages(page)
-        self._press(page, IMPORT)
+        self._press(page, IMPORT, page)
         self._choose_file(page, path)
-        self._press(page, CONTINUE)
+        self._press(page, CONTINUE, _scope(page))
+        summary = self._final_summary(page, messages)
+        if has_problems(summary):
+            msg = (
+                "Nothing was staged: TCGplayer seems to report problems. It said:\n"
+                f"{summary[:_MAX_TEXT]}"
+            )
+            raise PortalError(msg)
+        try:
+            # At once or not at all: the summary may change while a click waits.
+            _button(_scope(page), SAVE_UPDATES).click(timeout=_CLICK_NOW_MS)
+        except BrowserTimeout as error:
+            msg = f"'{SAVE_UPDATES}' could not be pressed. {CHECK_STAGED}"
+            raise PortalError(msg) from error
+        self._confirm(page, messages)
+        return summary[:_MAX_TEXT]
 
-        def checked() -> bool:
-            self._refuse_problems(page)
-            return _button(_scope(page), SAVE_UPDATES).is_visible()
+    def _final_summary(self, page: Page, messages: list[str]) -> str:
+        """Wait until Save Updates can be pressed and the text stopped changing."""
+        reads: list[str] = []
 
-        if not self._wait(page, checked, messages):
-            text = _dialog_text(page)
-            if text:
-                msg = f"TCGplayer did not accept the file. It said:\n{text[:_MAX_TEXT]}"
-                raise PortalError(msg)
-            raise _missing(page, SAVE_UPDATES)
-        page.wait_for_timeout(_SETTLE_MS)
-        self._refuse_problems(page)
-        summary = _dialog_text(page)[:_MAX_TEXT]
-        self._press(page, SAVE_UPDATES)
+        def steady() -> bool:
+            save = _button(_scope(page), SAVE_UPDATES)
+            if not (save.is_visible() and save.is_enabled(timeout=_CLICK_NOW_MS)):
+                reads.clear()
+                return False
+            reads.append(_import_text(page))
+            last = reads[-_STEADY_READS:]
+            return len(last) == _STEADY_READS and len(set(last)) == 1
+
+        if self._wait(page, steady, messages):
+            return reads[-1]
+        if _import_dialog(page):
+            text = _import_text(page)[:_MAX_TEXT]
+            msg = f"TCGplayer did not accept the file. It said:\n{text}"
+            raise PortalError(msg)
+        raise _missing(page, SAVE_UPDATES)
+
+    def _confirm(self, page: Page, messages: list[str]) -> None:
+        """Wait for the end of the import; from here on the file may be staged."""
 
         def done() -> bool:
             scope = _scope(page)
@@ -417,13 +498,16 @@ class Portal:
                 and _button(scope, VIEW_STAGED).is_visible()
             )
 
-        if not self._wait(page, done, messages):
-            msg = (
-                "The file was sent, but TCGplayer did not confirm it. Check Staged "
-                "Inventory before you try again."
-            )
-            raise PortalError(msg)
-        return summary
+        try:
+            if self._wait(page, done, messages):
+                return
+            reason = "TCGplayer did not confirm the import."
+        except PortalError as error:
+            reason = str(error)
+        except BrowserError as error:
+            reason = f"The browser stopped: {error.message.splitlines()[0]}"
+        msg = f"The file was sent. {reason} {CHECK_STAGED}"
+        raise PortalError(msg)
 
     def _choose_file(self, page: Page, path: Path) -> None:
         inputs = page.locator("input[type=file]")
@@ -438,15 +522,6 @@ class Portal:
             msg = f"TCGplayer's page has more than one place for a file. {SHOW_HINT}"
             raise PortalError(msg)
         found.set_input_files(path)
-
-    def _refuse_problems(self, page: Page) -> None:
-        """Stop when the import summary counts errors or duplicates."""
-        text = _dialog_text(page) or page.locator("body").inner_text()
-        found = _PROBLEM.search(text)
-        if found:
-            said = _dialog_text(page) or found.group()
-            msg = f"Nothing was staged: TCGplayer found problems. It said:\n{said[:_MAX_TEXT]}"
-            raise PortalError(msg)
 
 
 def _watch_messages(page: Page) -> list[str]:
