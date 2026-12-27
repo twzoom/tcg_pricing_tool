@@ -58,24 +58,26 @@ _DIALOGS = "[role=dialog], dialog, .modal"
 _VIEWPORT: ViewportSize = {"width": 1600, "height": 1000}
 _MAX_BUTTONS = 15
 _MAX_TEXT = 600
-_TROUBLE = (
-    r"\b(?:errors?|duplicates?|invalid|fail(?:ed|ures?)?|rejected|skipped|missing"
-    r"|could not|couldn't|cannot|can't|unable|not (?:found|valid|updated|imported))\b"
-)
-# "Errors: 0", "Duplicate SKUs (0)", and "Errors 0" where no other count is in front.
-_ZERO_AFTER = re.compile(
-    rf"{_TROUBLE}(?:[ \t]+[a-z]+){{0,2}}\s*[:(=]\s*0\b(?![.,]\d)"
-    rf"|(?P<count>[1-9][\d,]*[ \t]+(?:[a-z]+[ \t]+){{0,2}})?"
-    rf"{_TROUBLE}\s+0\b(?![.,]\d)",
+# Any of these in an import summary stops the upload...
+_TROUBLE = re.compile(
+    r"error|duplicate|invalid|fail|reject|skip|missing|unable|cannot|\bnot\b|n't\b"
+    r"|ignore|unrecogni|unknown|conflict|issue|problem|warning|wrong|unmatched",
     re.IGNORECASE,
 )
-# "0 errors", "no rows failed", "without errors or duplicates".
-_ZERO_BEFORE = re.compile(
-    rf"(?<![\d.,])\b(?:0|no|zero|without(?:[ \t]+any)?)[ \t]+"
-    rf"(?:[a-z]+[ \t]+(?:with[ \t]+)?)?{_TROUBLE}"
-    rf"(?:[ \t]*(?:,|or|and|&)[ \t]*{_TROUBLE})*(?![ \t]*[:(=]\s*[1-9])",
+# ...unless the whole piece of text it stands in says there are none.
+_WORD = r"(?:errors?|error\(s\)|duplicates?|invalid|failed|failures?|skipped|rejected)"
+_THING = r"(?:rows?|products?|items?|skus?|ids?)"
+_NAMED = rf"{_WORD}(?: {_THING})?(?: found)?"
+_NONE = re.compile(
+    rf"(?:0|no|zero) (?:{_THING} (?:with )?)?{_NAMED}(?: (?:or|and) {_NAMED})?"
+    rf"|(?:{_THING} with )?{_NAMED} ?(?:[:=-] ?)?0"
+    rf"|(?:{_THING} with )?{_NAMED} ?\( ?0 ?\)"
+    rf"|(?:[\d,]+ )?(?:[a-z]+ ){{0,4}}(?:with no|without(?: any)?) {_NAMED}"
+    rf"(?: (?:or|and) {_NAMED})?",
     re.IGNORECASE,
 )
+_LABEL = re.compile(_NAMED, re.IGNORECASE)
+_PIECES = re.compile(r"[;,](?!\d)|[.!?](?=\s|$)")
 
 
 class PortalError(Exception):
@@ -143,16 +145,39 @@ def downloads_folder() -> Path:
     return Path(platformdirs.user_downloads_dir())
 
 
+def _is_zero_label(lines: list[list[str]], at: int) -> bool:
+    """Whether a label's own count, beside or below it, is 0 beyond doubt.
+
+    A number above the label may be its count too, so that has to be 0 as well.
+    """
+    cells = lines[at]
+    if len(cells) > 1:
+        return [cell for cell in cells if not _LABEL.fullmatch(cell)] == ["0"]
+    above = lines[at - 1] if at else [""]
+    below = lines[at + 1] if at + 1 < len(lines) else [""]
+    return below == ["0"] and (above == ["0"] or not re.search(r"\d", above[-1]))
+
+
 def has_problems(summary: str) -> bool:
     """Whether an import summary may report errors or duplicates.
 
     TCGplayer's wording is not known, so any mention counts as a problem unless
-    its count is clearly zero.
+    the whole piece of text it stands in is a known way to say there are none.
     """
-    text = _ZERO_AFTER.sub(
-        lambda found: found.group() if found["count"] else " ; ", summary
+    text = summary.replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")
+    lines = [
+        [" ".join(cell.split()) for cell in line.split("\t") if cell.strip()]
+        for line in text.splitlines()
+        if line.strip()
+    ]
+    return any(
+        _TROUBLE.search(piece)
+        and not _NONE.fullmatch(piece.strip())
+        and not (_LABEL.fullmatch(piece.strip()) and _is_zero_label(lines, at))
+        for at, cells in enumerate(lines)
+        for cell in cells
+        for piece in _PIECES.split(cell)
     )
-    return bool(re.search(_TROUBLE, _ZERO_BEFORE.sub(" ; ", text), re.IGNORECASE))
 
 
 def _reserve(folder: Path, name: str) -> Path:
@@ -200,9 +225,19 @@ def _scope(page: Page) -> Page | Locator:
     return _import_dialog(page) or page
 
 
-def _import_text(page: Page) -> str:
-    dialog = _import_dialog(page) or page.locator("body")
-    return dialog.inner_text().strip()
+def _dialog_texts(page: Page) -> list[str]:
+    dialogs = page.locator(_DIALOGS).filter(visible=True)
+    return [text.strip() for text in dialogs.all_inner_texts()]
+
+
+def _import_text(page: Page, before: list[str]) -> str:
+    """Return the import dialog's text, and that of any dialog new since `before`."""
+    dialog = _import_dialog(page)
+    if dialog is None:
+        return page.locator("body").inner_text().strip()
+    own = dialog.inner_text().strip()
+    others = [text for text in _dialog_texts(page) if text not in (own, *before)]
+    return "\n".join([own, *others])
 
 
 def _buttons_seen(page: Page) -> str:
@@ -448,10 +483,11 @@ class Portal:
 
     def _upload(self, page: Page, path: Path) -> str:
         messages = _watch_messages(page)
+        before = _dialog_texts(page)
         self._press(page, IMPORT, page)
         self._choose_file(page, path)
         self._press(page, CONTINUE, _scope(page))
-        summary = self._final_summary(page, messages)
+        summary = self._final_summary(page, before, messages)
         if has_problems(summary):
             msg = (
                 "Nothing was staged: TCGplayer seems to report problems. It said:\n"
@@ -461,13 +497,13 @@ class Portal:
         try:
             # At once or not at all: the summary may change while a click waits.
             _button(_scope(page), SAVE_UPDATES).click(timeout=_CLICK_NOW_MS)
-        except BrowserTimeout as error:
+        except BrowserError as error:
             msg = f"'{SAVE_UPDATES}' could not be pressed. {CHECK_STAGED}"
             raise PortalError(msg) from error
         self._confirm(page, messages)
         return summary[:_MAX_TEXT]
 
-    def _final_summary(self, page: Page, messages: list[str]) -> str:
+    def _final_summary(self, page: Page, before: list[str], messages: list[str]) -> str:
         """Wait until Save Updates can be pressed and the text stopped changing."""
         reads: list[str] = []
 
@@ -476,14 +512,14 @@ class Portal:
             if not (save.is_visible() and save.is_enabled(timeout=_CLICK_NOW_MS)):
                 reads.clear()
                 return False
-            reads.append(_import_text(page))
+            reads.append(_import_text(page, before))
             last = reads[-_STEADY_READS:]
             return len(last) == _STEADY_READS and len(set(last)) == 1
 
         if self._wait(page, steady, messages):
             return reads[-1]
         if _import_dialog(page):
-            text = _import_text(page)[:_MAX_TEXT]
+            text = _import_text(page, before)[:_MAX_TEXT]
             msg = f"TCGplayer did not accept the file. It said:\n{text}"
             raise PortalError(msg)
         raise _missing(page, SAVE_UPDATES)

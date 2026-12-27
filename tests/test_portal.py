@@ -19,8 +19,9 @@ if TYPE_CHECKING:
 
     from playwright.sync_api import BrowserContext, Playwright
 
-QUICK = portal.Timeouts(page=5, work=5, sign_in=10)
-SHORT = portal.Timeouts(page=1.5, work=1.5, sign_in=1.5)
+# Only reached when something fails, so they are generous: many browsers may run at once.
+QUICK = portal.Timeouts(page=30, work=30, sign_in=30)
+SHORT = portal.Timeouts(page=8, work=6, sign_in=2)
 EXPORT = b'"TCGplayer Id","TCG Marketplace Price"\r\n"1","0.2500"\r\n'
 
 
@@ -141,6 +142,21 @@ def test_other_dialogs_and_longer_names_do_not_matter(tmp_path: Path) -> None:
         tool.download_export(tmp_path / "downloads")
         tool.upload_import(_repriced(tmp_path))
     assert fake.posts == ["/check", "/staged"]
+
+
+@pytest.mark.usefixtures("browser")
+def test_errors_in_a_second_dialog_stop_the_upload(tmp_path: Path) -> None:
+    page = PRICING.replace(
+        "step('pick', 'check');",
+        """step('pick', 'check'); document.body.insertAdjacentHTML('beforeend',
+        '<div role="dialog">3 errors were found</div>');""",
+    )
+    with (
+        FakePortal(pricing=page) as fake,
+        pytest.raises(portal.PortalError, match=r"Nothing was staged[\s\S]*3 errors"),
+    ):
+        _tool(fake, tmp_path).upload_import(_repriced(tmp_path))
+    assert fake.posts == ["/check"]
 
 
 @pytest.mark.usefixtures("browser")
@@ -283,7 +299,7 @@ def test_job_keeps_the_error(error: Exception, expected: str) -> None:
     [
         ("552 products updated. 0 errors. 0 duplicates.", False),
         ("Errors: 0\nDuplicates: 0\nTotal: 552", False),
-        ("552 rows with errors: 0", False),
+        ("Rows with errors: 0", False),
         ("Ready to save 552 products", False),
         ("1 error", True),
         ("Errors: 12", True),
@@ -292,7 +308,7 @@ def test_job_keeps_the_error(error: Exception, expected: str) -> None:
         ("2 invalid prices", True),
         ("552 updated without errors", False),
         ("No errors or duplicates found", False),
-        ("0 errors 12 products updated", False),
+        ("0 errors 12 products updated", True),
         ("0 rows with errors", False),
         ("Total 552\nErrors 0\nDuplicates 0", False),
         ("Errors (3)", True),
@@ -307,6 +323,37 @@ def test_job_keeps_the_error(error: Exception, expected: str) -> None:
         ("0 errors and duplicates: 3", True),
         ("10 errors", True),
         ("Errors: 0.5%", True),
+        ("Error(s): 0\nDuplicate SKUs (0)\nFailed - 0", False),
+        ("0 errors and duplicate SKUs", False),
+        ("Errors\t0\nDuplicates\t0\nTotal\t552", False),
+        ("Errors\n0\nDuplicates\n0", False),
+        # A zero that belongs to something else clears nothing.
+        ("New\tUpdated\tErrors\n0\t552\t3", True),
+        ("Updated\tErrors\n0\t3", True),
+        ("552\nUpdated\n3\nErrors\n0\nDuplicates", True),
+        ("New 0\tErrors 3", True),
+        ("New 0 Errors 3", True),
+        ("New: 0 Errors - 3", True),
+        ("New: 0 Duplicate SKUs: 3", True),
+        ("New: 0 Error rows: 3", True),
+        ("3 errors (0 critical)", True),
+        ("3 errors: 0 rows imported", True),
+        ("5 duplicates found: 0 imported", True),
+        ("Error: 0 products updated", True),
+        ("3 rows had the following errors\n0 new listings", True),
+        ("0 errors, skipped 3 rows", True),
+        ("0 errors, failed to update 3 rows", True),
+        ("0 errors, duplicates 3", True),
+        ("0 errors, duplicates found: 3", True),
+        ("0 errors and duplicate SKUs: 3", True),
+        ("3 duplicated rows", True),
+        ("3 products couldn\N{RIGHT SINGLE QUOTATION MARK}t be updated", True),
+        ("3 rows can\N{RIGHT SINGLE QUOTATION MARK}t be read", True),
+        ("3 rows will not be updated", True),
+        ("3 rows were ignored", True),
+        ("3 unrecognized Ids", True),
+        ("3 conflicts", True),
+        ("3 warnings", True),
         # No count can be tied to the word, so it stops.
         ("Updated Errors Duplicates\n552 0 0", True),
     ],
