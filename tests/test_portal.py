@@ -1,0 +1,258 @@
+"""Tests of the browser work against a made-up portal; no window is opened."""
+
+from __future__ import annotations
+
+import ast
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+from playwright.sync_api import Error as BrowserError
+from playwright.sync_api import sync_playwright
+
+from tcg_pricing_tool import portal
+from tests.fake_portal import PASSWORD, PRICING, FakePortal
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from playwright.sync_api import BrowserContext, Playwright
+
+QUICK = portal.Timeouts(page=5, work=5, sign_in=10)
+SHORT = portal.Timeouts(page=1.5, work=1.5, sign_in=1.5)
+EXPORT = b'"TCGplayer Id","TCG Marketplace Price"\r\n"1","0.2500"\r\n'
+
+
+class HiddenPortal(portal.Portal):
+    """The real thing, but a visible window is only noted, never opened."""
+
+    launches: list[bool]
+    fake: FakePortal
+    owner_signs_in = True
+    close_window = False
+
+    def _launch(self, playwright: Playwright, *, visible: bool) -> BrowserContext:
+        self.launches.append(visible)
+        # The made-up owner only ever signs in while the window is open.
+        self.fake.signs_in = visible and self.owner_signs_in
+        context = super()._launch(playwright, visible=False)
+        if visible and self.close_window:
+            context.close()
+        return context
+
+
+@pytest.fixture(scope="session")
+def browser() -> None:
+    """Skip when the computer has neither Chrome nor Edge."""
+    with sync_playwright() as playwright:
+        for channel in portal.CHANNELS:
+            try:
+                playwright.chromium.launch(channel=channel).close()
+            except BrowserError as error:
+                if "is not found" not in error.message:
+                    raise
+            else:
+                return
+    pytest.skip("neither Chrome nor Edge is installed")
+
+
+def _tool(
+    fake: FakePortal, tmp_path: Path, timeouts: portal.Timeouts = QUICK
+) -> HiddenPortal:
+    tool = HiddenPortal(tmp_path / "profile", base_url=fake.url, timeouts=timeouts)
+    tool.launches = []
+    tool.fake = fake
+    return tool
+
+
+def _repriced(tmp_path: Path) -> Path:
+    path = tmp_path / "pricing_repriced.csv"
+    path.write_bytes(EXPORT)
+    return path
+
+
+@pytest.mark.usefixtures("browser")
+def test_download_saves_export_without_overwriting(tmp_path: Path) -> None:
+    folder = tmp_path / "downloads"
+    folder.mkdir()
+    (folder / "pricing.csv").write_text("mine")
+    with FakePortal(export=EXPORT) as fake:
+        tool = _tool(fake, tmp_path)
+        path = tool.download_export(folder)
+    assert path == folder / "pricing_2.csv"
+    assert path.read_bytes() == EXPORT
+    assert (folder / "pricing.csv").read_text() == "mine"
+    assert tool.launches == [False]
+
+
+@pytest.mark.usefixtures("browser")
+def test_download_refuses_other_file_types(tmp_path: Path) -> None:
+    with (
+        FakePortal(export=b"x", export_name="setup.exe") as fake,
+        pytest.raises(portal.PortalError, match="not a CSV"),
+    ):
+        _tool(fake, tmp_path).download_export(tmp_path / "downloads")
+    assert not (tmp_path / "downloads").exists()
+
+
+@pytest.mark.usefixtures("browser")
+def test_upload_stages_the_file_and_never_moves_to_live(tmp_path: Path) -> None:
+    with FakePortal() as fake:
+        summary = _tool(fake, tmp_path).upload_import(_repriced(tmp_path))
+    assert fake.checked == [EXPORT]
+    assert fake.posts == ["/check", "/staged"]
+    assert "2 products will be updated" in summary
+
+
+@pytest.mark.usefixtures("browser")
+def test_upload_stops_on_problems(tmp_path: Path) -> None:
+    with (
+        FakePortal(summary="551 products will be updated. 1 error.") as fake,
+        pytest.raises(portal.PortalError, match=r"Nothing was staged[\s\S]*1 error"),
+    ):
+        _tool(fake, tmp_path).upload_import(_repriced(tmp_path))
+    assert fake.posts == ["/check"]
+
+
+@pytest.mark.usefixtures("browser")
+def test_upload_shows_message_box_text(tmp_path: Path) -> None:
+    page = PRICING.replace("step('pick', 'check')", "alert('Wrong headers')")
+    with (
+        FakePortal(pricing=page) as fake,
+        pytest.raises(portal.PortalError, match="Wrong headers"),
+    ):
+        _tool(fake, tmp_path).upload_import(_repriced(tmp_path))
+    assert fake.posts == ["/check"]
+
+
+@pytest.mark.usefixtures("browser")
+def test_upload_without_confirmation_says_so(tmp_path: Path) -> None:
+    page = PRICING.replace("step('check', 'end')", "0")
+    with (
+        FakePortal(pricing=page) as fake,
+        pytest.raises(portal.PortalError, match="did not confirm"),
+    ):
+        _tool(fake, tmp_path, SHORT).upload_import(_repriced(tmp_path))
+
+
+@pytest.mark.usefixtures("browser")
+def test_sign_in_window_then_hidden_work(tmp_path: Path) -> None:
+    lines: list[str] = []
+    with FakePortal(signed_in=False, export=EXPORT) as fake:
+        tool = _tool(fake, tmp_path)
+        tool.download_export(tmp_path / "downloads", report=lines.append)
+        assert tool.launches == [False, True, False]
+        # The made-up cookie ends with the browser: the tool carries it over.
+        tool.upload_import(_repriced(tmp_path))
+    assert tool.launches == [False, True, False, False]
+    assert any("Sign in" in line for line in lines)
+    assert fake.passwords == [PASSWORD]
+    needles = (PASSWORD.encode(), PASSWORD.encode("utf-16-le"))
+    for path in (tmp_path / "profile").rglob("*"):
+        if path.is_file():
+            data = path.read_bytes()
+            assert not any(needle in data for needle in needles), path
+
+
+@pytest.mark.usefixtures("browser")
+def test_sign_in_shown_browser_keeps_one_window(tmp_path: Path) -> None:
+    with FakePortal(signed_in=False, export=EXPORT) as fake:
+        tool = _tool(fake, tmp_path)
+        tool.download_export(tmp_path / "downloads", show=True)
+    assert tool.launches == [True]
+
+
+@pytest.mark.usefixtures("browser")
+def test_sign_in_window_closed(tmp_path: Path) -> None:
+    with FakePortal(signed_in=False) as fake:
+        tool = _tool(fake, tmp_path)
+        tool.close_window = True
+        with pytest.raises(portal.PortalError, match="closed before the sign-in"):
+            tool.download_export(tmp_path)
+
+
+@pytest.mark.usefixtures("browser")
+def test_sign_in_times_out(tmp_path: Path) -> None:
+    with FakePortal(signed_in=False) as fake:
+        tool = _tool(fake, tmp_path, SHORT)
+        tool.owner_signs_in = False
+        with pytest.raises(portal.PortalError, match="Nobody signed in"):
+            tool.download_export(tmp_path)
+
+
+@pytest.mark.usefixtures("browser")
+def test_missing_button_names_what_was_seen(tmp_path: Path) -> None:
+    page = "<button>Export Everything</button>"
+    with (
+        FakePortal(pricing=page) as fake,
+        pytest.raises(portal.PortalError, match=r"Export From Live.*Export Everything"),
+    ):
+        _tool(fake, tmp_path, SHORT).download_export(tmp_path)
+
+
+def test_no_browser_installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(portal, "CHANNELS", ())
+    with pytest.raises(portal.PortalError, match="Neither Chrome nor Edge"):
+        portal.Portal(tmp_path / "profile").download_export(tmp_path)
+
+
+def _finish[T](job: portal.Job[T]) -> portal.Job[T]:
+    deadline = time.monotonic() + 5
+    while not job.finished and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert job.finished
+    return job
+
+
+def test_job_gives_result_and_progress() -> None:
+    def work(report: Callable[[str], None]) -> int:
+        report("halfway")
+        return 7
+
+    job = _finish(portal.Job(work))
+    assert (job.result, job.error, job.status) == (7, None, "halfway")
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (portal.PortalError("No luck"), "No luck"),
+        (ValueError("odd"), "Something unexpected went wrong: odd"),
+    ],
+)
+def test_job_keeps_the_error(error: Exception, expected: str) -> None:
+    def work(_report: Callable[[str], None]) -> None:
+        raise error
+
+    assert _finish(portal.Job(work)).error == expected
+
+
+@pytest.mark.parametrize(
+    ("summary", "expected"),
+    [
+        ("552 products updated. 0 errors. 0 duplicates.", False),
+        ("Errors: 0\nDuplicates: 0\nTotal: 552", False),
+        ("552 rows with errors: 0", False),
+        ("Ready to save 552 products", False),
+        ("1 error", True),
+        ("Errors: 12", True),
+        ("Duplicates\n3", True),
+        ("1,204 rows with errors", True),
+        ("2 invalid prices", True),
+    ],
+)
+def test_has_problems(summary: str, expected: bool) -> None:  # noqa: FBT001
+    assert portal.has_problems(summary) is expected
+
+
+def test_portal_never_types_or_presses_move_to_live() -> None:
+    tree = ast.parse(Path(portal.__file__).read_text(encoding="utf-8"))
+    called = {
+        node.func.attr
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+    }
+    assert not called & {"fill", "type", "press_sequentially", "input_value"}
+    labels = {portal.EXPORT, portal.IMPORT, portal.CONTINUE, portal.SAVE_UPDATES}
+    assert not any("live" in label.lower() for label in labels - {portal.EXPORT})
