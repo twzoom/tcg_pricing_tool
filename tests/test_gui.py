@@ -33,3 +33,7 @@ def test_gui_leaves_loading_to_pricing() -> None:
 
 def test_gui_leaves_settings_file_to_settings() -> None:
     assert not _imports() & {"json", "platformdirs"}
+
+
+def test_gui_leaves_browser_to_portal() -> None:
+    assert "playwright" not in _imports()
